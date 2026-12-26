@@ -1,0 +1,461 @@
+// Package app orchestrates the Onevra sidebar shell, application state,
+// main-thread UI bridge, and single-owner active-drive LibrarySession.
+package app
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/icons/lucide"
+	"github.com/oneo-me/onevra/source/shells/sidebar"
+	"painless-new/internal/domain"
+	"painless-new/internal/features/dashboard"
+	"painless-new/internal/features/drives"
+	"painless-new/internal/lib/format"
+	"painless-new/internal/ui/components/emptystate"
+	"painless-new/internal/ui/components/storagegauge"
+	"painless-new/internal/ui/theme"
+)
+
+// App coordinates the shell, drive monitor, state store, and library session.
+type App struct {
+	store     *Store
+	session   *LibrarySession
+	drives    *drives.Service
+	monitor   *drives.Monitor
+	dashboard *dashboard.Controller
+	shell     *sidebar.Shell
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	unsub  func()
+
+	toastMu       sync.Mutex
+	pendingToasts []ToastMessage
+}
+
+// Options configures App construction for production or headless tests.
+type Options struct {
+	Detector drives.Detector
+}
+
+// New constructs an App without creating a native window yet.
+// Use Open() after mygo.App.WhenReady for the live desktop window.
+func New(opts Options) *App {
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &App{
+		store:     NewStore(),
+		session:   NewLibrarySession(),
+		drives:    drives.NewService(opts.Detector),
+		dashboard: dashboard.NewController(),
+		ctx:       ctx,
+		cancel:    cancel,
+	}
+	a.dashboard.OnRefresh = a.RefreshDashboard
+	a.dashboard.OnDisconnect = a.DisconnectDrive
+	a.dashboard.OnDiscover = func() { a.store.Navigate(domain.ScreenDiscover) }
+	a.monitor = drives.NewMonitor(a.drives, drives.DefaultPollInterval, a.handleDrivesUpdate)
+	return a
+}
+
+// Open constructs the App, creates the Onevra sidebar shell window, starts
+// live drive monitoring, and wires background updates onto the UI thread.
+func Open() *App {
+	a := New(Options{})
+	mygo.Theme.SetSource(a.store.Snapshot().Appearance)
+
+	a.shell = sidebar.NewShell(sidebar.ShellOptions{
+		Title:        "Painless",
+		Width:        1080,
+		Height:       760,
+		MinWidth:     820,
+		MinHeight:    740,
+		StateKey:     "main",
+		LeftWidth:    240,
+		LeftMinWidth: 196,
+		LeftMaxWidth: 320,
+		Theme:        theme.Painless,
+		Left:         a.buildSidebar,
+		LeftToolbar:  a.buildSidebarToolbar,
+		ContentTitle: a.buildContentTitle,
+		Content:      a.buildContent,
+	})
+
+	win := a.shell.Window()
+	a.unsub = a.store.Bus().Subscribe(func(evt Event) {
+		if evt.Kind == EventToast && evt.Toast != nil {
+			a.toastMu.Lock()
+			a.pendingToasts = append(a.pendingToasts, *evt.Toast)
+			a.toastMu.Unlock()
+		}
+		if win != nil {
+			win.Update(func() {})
+		}
+	})
+
+	win.OnClosed(func() {
+		a.Close()
+		mygo.App.Quit()
+	})
+
+	a.monitor.Start(a.ctx)
+	return a
+}
+
+// Store returns the app's state store.
+func (a *App) Store() *Store { return a.store }
+
+// Session returns the single-owner active-drive session.
+func (a *App) Session() *LibrarySession { return a.session }
+
+// Dashboard returns the dashboard controller.
+func (a *App) Dashboard() *dashboard.Controller { return a.dashboard }
+
+// Shell returns the Onevra sidebar shell (nil in headless test mode).
+func (a *App) Shell() *sidebar.Shell { return a.shell }
+
+// Close stops background monitoring, releases the active drive, and unsubscribes.
+func (a *App) Close() {
+	if a.cancel != nil {
+		a.cancel()
+	}
+	if a.monitor != nil {
+		a.monitor.Stop()
+	}
+	if a.session != nil {
+		a.session.Close()
+	}
+	if a.unsub != nil {
+		a.unsub()
+		a.unsub = nil
+	}
+}
+
+// SelectDrive opens d in LibrarySession (portable DB + per-drive config)
+// and activates it in the UI. On catalog failure it stays on the Drive
+// Picker with an error toast.
+func (a *App) SelectDrive(d domain.DriveInfo) {
+	opened, err := a.session.Open(d)
+	if err != nil {
+		a.store.Notify(fmt.Sprintf("Could not open library on %s: %s", d.Name, err.Error()), components.ToastError)
+		return
+	}
+	a.store.SetActiveDrive(opened)
+	a.store.Navigate(domain.ScreenDashboard)
+	a.RefreshDashboardData(opened)
+	if opened.ReadOnly {
+		a.store.Notify(fmt.Sprintf("Opened %s (read-only)", opened.Name), components.ToastWarning)
+	} else {
+		a.store.Notify(fmt.Sprintf("Opened %s", opened.Name), components.ToastSuccess)
+	}
+}
+
+// RefreshDashboardData recomputes dashboard stats from the active catalog
+// and pushes them into the dashboard controller.
+func (a *App) RefreshDashboardData(opened domain.DriveInfo) {
+	stats, err := a.session.Stats()
+	if err != nil {
+		a.store.Notify("Could not read library stats: "+err.Error(), components.ToastError)
+		return
+	}
+	if active := a.session.Active(); active != nil {
+		opened = *active
+	}
+	a.dashboard.Set(&opened, a.session.Config(), stats)
+}
+
+// RefreshDashboard re-queries stats (header Refresh button) and toasts.
+func (a *App) RefreshDashboard() {
+	active := a.session.Active()
+	if active == nil {
+		return
+	}
+	a.RefreshDashboardData(*active)
+	a.store.Notify("Dashboard refreshed", components.ToastInfo)
+}
+
+// DisconnectDrive closes LibrarySession cleanly and returns to the Drive Picker.
+func (a *App) DisconnectDrive() {
+	active := a.session.Active()
+	a.session.Close()
+	a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
+	a.store.ClearActiveDrive()
+	if active != nil {
+		a.store.Notify(fmt.Sprintf("Disconnected %s", active.Name), components.ToastInfo)
+	}
+}
+
+// RefreshDrives triggers an immediate off-thread drive poll.
+func (a *App) RefreshDrives() {
+	a.store.SetRefreshing(true)
+	go func() {
+		if _, err := a.monitor.RefreshNow(a.ctx); err != nil {
+			a.store.SetRefreshing(false)
+			a.store.Notify("Failed to refresh drives: "+err.Error(), components.ToastError)
+		}
+	}()
+}
+
+// CycleAppearance cycles system → dark → light and updates MyGo's native theme source.
+func (a *App) CycleAppearance() {
+	next := a.store.CycleAppearance()
+	mygo.Theme.SetSource(next)
+}
+
+func (a *App) handleDrivesUpdate(list []domain.DriveInfo, events []domain.DriveEvent) {
+	a.store.SetDrives(list)
+	active := a.session.Active()
+	if active != nil {
+		if snap := a.store.Snapshot(); snap.ActiveDrive != nil {
+			a.dashboard.UpdateDrive(snap.ActiveDrive)
+		}
+	}
+
+	for _, evt := range events {
+		switch evt.Type {
+		case domain.DriveEventMounted:
+			a.store.Notify(fmt.Sprintf("Drive connected: %s", evt.Drive.Name), components.ToastInfo)
+		case domain.DriveEventUnmounted:
+			if active != nil && active.ID == evt.Drive.ID {
+				a.session.Close()
+				a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
+				a.store.ClearActiveDrive()
+				a.store.Notify(fmt.Sprintf("Active drive disconnected: %s", evt.Drive.Name), components.ToastWarning)
+			} else {
+				a.store.Notify(fmt.Sprintf("Drive removed: %s", evt.Drive.Name), components.ToastInfo)
+			}
+		}
+	}
+}
+
+func (a *App) drainToasts(c *ui.Context) {
+	a.toastMu.Lock()
+	if len(a.pendingToasts) == 0 {
+		a.toastMu.Unlock()
+		return
+	}
+	batch := a.pendingToasts
+	a.pendingToasts = nil
+	a.toastMu.Unlock()
+
+	for _, msg := range batch {
+		c.AddToast(ui.Toast{Title: msg.Text, Type: msg.Type})
+	}
+}
+
+// View renders the full application shell content inside headless ui.NewTester tests.
+func (a *App) View(c *ui.Context) {
+	theme.Apply(c)
+	t := c.Theme()
+	ui.Row(c).Fill().Background(t.Background).Children(func() {
+		ui.Column(c).Width(240).FillHeight().Background(t.Surface).Children(func() {
+			a.buildSidebar(c)
+			a.buildSidebarToolbar(c)
+		})
+		ui.Box(c).FillHeight().Width(1).Background(t.Border)
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).FillHeight().Children(func() {
+			a.buildContent(c)
+		})
+	})
+}
+
+func (a *App) buildSidebar(c *ui.Context) {
+	snap := a.store.Snapshot()
+	t := c.Theme()
+	topInset := sidebar.HeaderHeight(c)
+
+	components.ScrollView(c, components.ScrollViewOptions{}).
+		FillWidth().
+		Grow(1).
+		Shrink(1).
+		MinHeight(0).
+		Children(func() {
+			ui.Column(c).FillWidth().Padding(max(float32(12), topInset), 0, 12, 0).Gap(12).Children(func() {
+				// Brand header
+				ui.Row(c).FillWidth().Padding(0, 16, 4, 16).AlignItems(ui.Center).Gap(8).Children(func() {
+					components.Icon(c, lucide.HardDrive).Size(16, 16).TextColor(t.Accent)
+					components.Text(c, "PAINLESS").FontSize(11).Bold().TextColor(t.Text)
+				})
+
+				components.Sidebar(c).Children(func() {
+					components.SidebarSection(c, "Library", func() {
+						for _, s := range domain.SidebarScreens() {
+							s := s
+							c.Key(string(s))
+							item := components.SidebarItem(c, s.Label(), screenIcon(s)(), snap.Screen == s)
+							item.OnClick(func() { a.store.Navigate(s) })
+						}
+					})
+
+					if snap.ActiveDrive != nil {
+						d := *snap.ActiveDrive
+						components.SidebarSection(c, "Active Drive", func() {
+							ui.Column(c).
+								FillWidth().
+								Padding(10).
+								Radius(8).
+								Background(t.Background).
+								Border(1, t.Border).
+								Gap(8).
+								Children(func() {
+									ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+										components.Icon(c, lucide.HardDrive).Size(14, 14).TextColor(t.Accent)
+										components.Text(c, d.Name).FontSize(12).FontWeight(600).TextColor(t.Text).SingleLine().Ellipsis("…")
+									})
+									storagegauge.StorageGauge(c, storagegauge.Options{
+										UsedBytes:   d.UsedBytes(),
+										TotalBytes:  d.TotalBytes,
+										UsedPercent: d.UsedPercentage,
+										Compact:     true,
+									})
+									components.Text(c, fmt.Sprintf("%s free of %s", format.Bytes(d.FreeBytes), format.Bytes(d.TotalBytes))).
+										FontSize(10).
+										TextColor(t.TextMuted)
+									btn := components.Button(c, "Disconnect", components.ButtonOutline).FillWidth()
+									btn.OnClick(a.DisconnectDrive)
+								})
+						})
+					}
+
+					components.SidebarSection(c, "System", func() {
+						c.Key("settings")
+						item := components.SidebarItem(c, domain.ScreenSettings.Label(), lucide.Settings(), snap.Screen == domain.ScreenSettings)
+						item.OnClick(func() { a.store.Navigate(domain.ScreenSettings) })
+					})
+				})
+			})
+		})
+}
+
+func (a *App) buildSidebarToolbar(c *ui.Context) {
+	snap := a.store.Snapshot()
+	t := c.Theme()
+
+	ui.Row(c).
+		FillWidth().
+		Padding(6, 10, 6, 10).
+		AlignItems(ui.Center).
+		Gap(4).
+		Children(func() {
+			themeBtn := components.IconButton(c, appearanceIcon(snap.Appearance)(), appearanceLabel(snap.Appearance), components.IconButtonPlain)
+			themeBtn.OnClick(a.CycleAppearance)
+
+			ui.Spacer(c)
+
+			countLabel := fmt.Sprintf("%d drives", len(snap.Drives))
+			if len(snap.Drives) == 1 {
+				countLabel = "1 drive"
+			}
+			components.Text(c, countLabel).FontSize(11).TextColor(t.TextMuted)
+
+			refreshBtn := components.IconButton(c, lucide.RefreshCw(), "Refresh Drives", components.IconButtonPlain)
+			refreshBtn.OnClick(a.RefreshDrives)
+		})
+}
+
+func (a *App) buildContentTitle(c *ui.Context) {
+	snap := a.store.Snapshot()
+	t := c.Theme()
+
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		components.Text(c, snap.Screen.Label()).FontSize(13).FontWeight(600).TextColor(t.Text)
+		if snap.ActiveDrive != nil {
+			components.Badge(c, snap.ActiveDrive.Name, components.BadgeOptions{Tone: components.BadgeNeutral})
+			if snap.ActiveDrive.ReadOnly {
+				components.Badge(c, "Read-Only", components.BadgeOptions{Tone: components.BadgeWarning})
+			}
+		}
+	})
+}
+
+func (a *App) buildContent(c *ui.Context) {
+	a.drainToasts(c)
+	snap := a.store.Snapshot()
+	topInset := sidebar.HeaderHeight(c)
+
+	switch snap.Screen {
+	case domain.ScreenDashboard:
+		if snap.ActiveDrive == nil {
+			drives.PickerView(c, drives.PickerOptions{
+				Drives:     snap.Drives,
+				Refreshing: snap.Refreshing,
+				TopInset:   topInset,
+				OnSelect:   a.SelectDrive,
+				OnRefresh:  a.RefreshDrives,
+			})
+			return
+		}
+		a.dashboard.View(c, topInset)
+
+	case domain.ScreenSettings:
+		emptystate.EmptyState(c, emptystate.Options{
+			Icon:        lucide.Settings,
+			Title:       "Settings & Drive Config",
+			Description: "Per-drive preferences (album_location, load_thumbs, autoplay), backups, and live logs arrive in Slice 8.",
+			ActionLabel: "Back to Home",
+			OnAction:    func() { a.store.Navigate(domain.ScreenDashboard) },
+		})
+
+	default:
+		if snap.ActiveDrive == nil {
+			emptystate.EmptyState(c, emptystate.Options{
+				Icon:        lucide.HardDrive,
+				Title:       "No drive selected",
+				Description: "Select a drive from Home to access your portable media library.",
+				ActionLabel: "Choose Drive",
+				OnAction:    func() { a.store.Navigate(domain.ScreenDashboard) },
+			})
+			return
+		}
+		emptystate.EmptyState(c, emptystate.Options{
+			Icon:        screenIcon(snap.Screen),
+			Title:       fmt.Sprintf("%s — Coming Next", snap.Screen.Label()),
+			Description: fmt.Sprintf("Drive %q is mounted and ready. This screen wires up in an upcoming vertical slice.", snap.ActiveDrive.Name),
+			ActionLabel: "Back to Home",
+			OnAction:    func() { a.store.Navigate(domain.ScreenDashboard) },
+		})
+	}
+}
+
+func screenIcon(s domain.Screen) func() *ui.SVG {
+	switch s {
+	case domain.ScreenDashboard:
+		return lucide.House
+	case domain.ScreenCatalog:
+		return lucide.Images
+	case domain.ScreenAlbums:
+		return lucide.FolderOpen
+	case domain.ScreenDiscover:
+		return lucide.Compass
+	case domain.ScreenSettings:
+		return lucide.Settings
+	default:
+		return lucide.House
+	}
+}
+
+func appearanceIcon(src mygo.ThemeSource) func() *ui.SVG {
+	switch src {
+	case mygo.ThemeDark:
+		return lucide.Moon
+	case mygo.ThemeLight:
+		return lucide.Sun
+	default:
+		return lucide.Monitor
+	}
+}
+
+func appearanceLabel(src mygo.ThemeSource) string {
+	switch src {
+	case mygo.ThemeDark:
+		return "Theme: Dark (click to switch)"
+	case mygo.ThemeLight:
+		return "Theme: Light (click to switch)"
+	default:
+		return "Theme: System (click to switch)"
+	}
+}

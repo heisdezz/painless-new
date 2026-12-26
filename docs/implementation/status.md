@@ -9,8 +9,8 @@ Single source of truth tracking every vertical-slice feature, active bug, app fl
 
 | # | Feature | Status | Doc | Flow | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | Onevra App Shell & Live Drive Detection (`app-shell-and-drives`) | Pending | [index](../features/README.md) | [drive-onboarding.md](../flows/drive-onboarding.md) | Next up: install Onevra, Black Box Theater theme, `shells/sidebar`, `LibrarySession`, real drive polling + Drive Picker |
-| 2 | Portable SQLite Library, Per-Drive Config & Dashboard (`portable-library-and-dashboard`) | Pending | [index](../features/README.md) | [drive-onboarding.md](../flows/drive-onboarding.md) | `.media_library.db` (`modernc.org/sqlite`), `<drive>/.painless/settings.json` (`album_location`, `load_thumbs`, `autoplay`), Dashboard + Onevra storage treemap/charts |
+| 1 | Onevra App Shell & Live Drive Detection (`app-shell-and-drives`) | Done | [app-shell-and-drives.md](../features/app-shell-and-drives.md) | [drive-onboarding.md](../flows/drive-onboarding.md) | Installing Onevra, Black Box Theater theme, `shells/sidebar`, `LibrarySession`, real drive polling + Drive Picker |
+| 2 | Portable SQLite Library, Per-Drive Config & Dashboard (`portable-library-and-dashboard`) | Done | [portable-library-and-dashboard.md](../features/portable-library-and-dashboard.md) | [drive-onboarding.md](../flows/drive-onboarding.md) | `.media_library.db` (`modernc.org/sqlite`), `<drive>/.painless/settings.json` (`album_location`, `load_thumbs`, `autoplay`), Dashboard + Onevra storage treemap/charts |
 | 3 | Concurrent Scanner, Duplicate Compare & Safe Staging (`discover-scanner-and-staging`) | Pending | [index](../features/README.md) | [discover-and-staging.md](../flows/discover-and-staging.md) | Walker, SHA-256 dedupe, ignorelist, atomic moves + journal, `image_compare`, `HoldToConfirm` |
 | 4 | Thumbnail Pipeline & Virtualized Media Catalog (`thumbnails-and-media-catalog`) | Pending | [index](../features/README.md) | [browse-and-organize.md](../flows/browse-and-organize.md) | ffmpeg WebP cache + LRU + CPU throttler, `MediaCard`, `GridView`, FTS5 search, filters, batch select |
 | 5 | Albums Gallery, Consolidation & First-Class Tags (`albums-and-tags`) | Pending | [index](../features/README.md) | [browse-and-organize.md](../flows/browse-and-organize.md) | Album folder sync, gallery + detail views, Onevra `Dialog` CRUD/merge, `TagInput` |
@@ -32,7 +32,7 @@ None. See [Bugs Index](../bugs/README.md).
 
 | Flow | Status | Doc |
 | :--- | :--- | :--- |
-| 1. Drive Onboarding | Planned | [drive-onboarding.md](../flows/drive-onboarding.md) |
+| 1. Drive Onboarding | Live | [drive-onboarding.md](../flows/drive-onboarding.md) |
 | 2. Discover & Staging | Planned | [discover-and-staging.md](../flows/discover-and-staging.md) |
 | 3. Browse & Organize | Planned | [browse-and-organize.md](../flows/browse-and-organize.md) |
 | 4. Media Viewing | Planned | [media-viewing.md](../flows/media-viewing.md) |

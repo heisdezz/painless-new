@@ -39,8 +39,8 @@ No custom components have been built yet. Planned reusable widgets will be regis
 
 | Component | Path | Status | Purpose | Key Props / Params | Used In | Doc |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `EmptyState` | `internal/ui/components/emptystate` | Planned | Consistent empty/disconnected placeholder with Lucide icon, title, subtitle, and optional action | `Icon`, `Title`, `Description`, `ActionLabel`, `OnAction` | Drives, Catalog, Albums, Discover | — |
-| `StorageGauge` | `internal/ui/components/storagegauge` | Planned | Drive capacity bar with semantic color thresholds (neutral <85%, amber ≥85%, red ≥95%) | `UsedBytes`, `TotalBytes`, `Compact` | Sidebar, Dashboard, Drives | — |
+| `EmptyState` | `internal/ui/components/emptystate` | Live | Consistent empty/disconnected placeholder with Lucide icon, title, subtitle, and optional action | `Icon`, `Title`, `Description`, `ActionLabel`, `OnAction` | [App Shell & Drives](../features/app-shell-and-drives.md) | — |
+| `StorageGauge` | `internal/ui/components/storagegauge` | Live | Drive capacity bar with semantic color thresholds (neutral <85%, amber ≥85%, red ≥95%) | `UsedBytes`, `TotalBytes`, `UsedPercent`, `Compact`, `Label` | [App Shell & Drives](../features/app-shell-and-drives.md) | — |
 | `MediaCard` | `internal/ui/components/mediacard` | Planned | Thumbnail tile with single-click open, Cmd/Shift multi-select border, video duration badge, and skeleton state | `Item`, `Thumb`, `Selected`, `OnOpen`, `OnSelect` | Dashboard, Catalog, Albums | — |
 | `InspectorRail` | `internal/ui/components/inspectorrail` | Planned | Fixed-width hairline-divided key/value metadata rail with format badge and copy actions | `Item`, `Meta`, `OnCopy` | Viewer, Discover | — |
 
