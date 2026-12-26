@@ -2,9 +2,8 @@ package storage
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
+	"painless-new/internal/domain"
 	"strings"
 )
 
@@ -24,13 +23,13 @@ const (
 
 // CatalogQuery parameters for building a filtered, sorted catalog query.
 type CatalogQuery struct {
-	Search   string
-	Filter   CatalogFilter
-	TagID    *int64
-	Sort     string
-	Asc      bool
-	Limit    int
-	Offset   int
+	Search string
+	Filter CatalogFilter
+	TagID  *int64
+	Sort   string
+	Asc    bool
+	Limit  int
+	Offset int
 }
 
 // CatalogList returns media items matching the given query, with total count.
@@ -89,7 +88,7 @@ func (r *MediaRepo) CatalogList(ctx context.Context, q CatalogQuery) ([]domain.M
 		}
 	}
 
-// Build ORDER BY clause with tiebreak
+	// Build ORDER BY clause with tiebreak
 	orderClause := allowedSort(q.Sort)
 	if orderClause == "" {
 		orderClause = "id"
