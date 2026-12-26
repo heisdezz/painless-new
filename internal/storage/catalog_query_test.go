@@ -15,6 +15,7 @@ func TestCatalogQuery(t *testing.T) {
 	}
 	defer db.Close()
 
+	repo := NewMediaRepo(db)
 	ctx := context.Background()
 
 	// --- Seed: InsertBatch mixed mimes/sizes/paths inserted out of order ---
@@ -27,7 +28,7 @@ func TestCatalogQuery(t *testing.T) {
 		{FileHash: "hash4", OriginalRelativePath: "d.mov", CurrentRelativePath: "d.mov", FileSize: 400, MIMEType: "video/quicktime", DurationSeconds: nil, MetadataJSON: "", AlbumID: nil, IsFavorite: false},
 		{FileHash: "hash5", OriginalRelativePath: "e.jpg", CurrentRelativePath: "e.jpg", FileSize: 500, MIMEType: "image/jpeg", DurationSeconds: nil, MetadataJSON: "", AlbumID: nil, IsFavorite: false},
 	}
-	inserted, err := db.MediaRepo().InsertBatch(ctx, items)
+	inserted, err := repo.InsertBatch(ctx, items)
 	if err != nil {
 		t.Fatalf("InsertBatch: %v", err)
 	}
@@ -51,19 +52,19 @@ func TestCatalogQuery(t *testing.T) {
 
 	// --- SetFavoriteBatch ---
 	// Favor item 3 (DB ID) and item 2 (DB ID)
-	err = db.MediaRepo().SetFavoriteBatch(ctx, []int64{logicalToDB[3], logicalToDB[2]}, true)
+	err = repo.SetFavoriteBatch(ctx, []int64{logicalToDB[3], logicalToDB[2]}, true)
 	if err != nil {
 		t.Fatalf("SetFavoriteBatch: %v", err)
 	}
 	// empty ids no error
-	err = db.MediaRepo().SetFavoriteBatch(ctx, []int64{}, false)
+	err = repo.SetFavoriteBatch(ctx, []int64{}, false)
 	if err != nil {
 		t.Fatalf("SetFavoriteBatch empty: %v", err)
 	}
 
 	// --- Assert: default IsFavorite=false after insert ---
 	// Item 1 (DB ID) was inserted with IsFavorite=false
-	m1, err := db.MediaRepo().GetByID(ctx, logicalToDB[1])
+	m1, err := repo.GetByID(ctx, logicalToDB[1])
 	if err != nil {
 		t.Fatalf("GetByID 1: %v", err)
 	}
@@ -72,7 +73,7 @@ func TestCatalogQuery(t *testing.T) {
 	}
 
 	// --- Assert: GetByID round-trips favorite true ---
-	m3, err := db.MediaRepo().GetByID(ctx, logicalToDB[3])
+	m3, err := repo.GetByID(ctx, logicalToDB[3])
 	if err != nil {
 		t.Fatalf("GetByID 3: %v", err)
 	}
@@ -82,7 +83,7 @@ func TestCatalogQuery(t *testing.T) {
 
 	// --- Assert: Images/Videos/Favorites exact ID sets ---
 	// Images: items 1,3,5 have image MIME types (using DB IDs)
-	imgs, count, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Filter: CatalogFilterImages})
+	imgs, count, err := repo.CatalogList(ctx, CatalogQuery{Filter: CatalogFilterImages})
 	if err != nil {
 		t.Fatalf("CatalogList Images: %v", err)
 	}
@@ -100,7 +101,7 @@ func TestCatalogQuery(t *testing.T) {
 	}
 
 	// Videos: items 2,4 are videos (using DB IDs)
-	vids, count, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Filter: CatalogFilterVideos})
+	vids, count, err := repo.CatalogList(ctx, CatalogQuery{Filter: CatalogFilterVideos})
 	if err != nil {
 		t.Fatalf("CatalogList Videos: %v", err)
 	}
@@ -116,7 +117,7 @@ func TestCatalogQuery(t *testing.T) {
 	}
 
 	// Favorites: only item 3 (using DB ID)
-	favs, count, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Filter: CatalogFilterFavorites})
+	favs, count, err := repo.CatalogList(ctx, CatalogQuery{Filter: CatalogFilterFavorites})
 	if err != nil {
 		t.Fatalf("CatalogList Favorites: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestCatalogQuery(t *testing.T) {
 	}
 
 	// --- Assert: 1-2 char LIKE hit ---
-	shortResults, count, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Search: "a"})
+	shortResults, count, err := repo.CatalogList(ctx, CatalogQuery{Search: "a"})
 	if err != nil {
 		t.Fatalf("CatalogList short search: %v", err)
 	}
@@ -154,7 +155,7 @@ func TestCatalogQuery(t *testing.T) {
 	_ = count
 
 	// --- Assert: search with % literal doesn't overmatch (escaped) ---
-	percentResults, count, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Search: "a%"})
+	percentResults, count, err := repo.CatalogList(ctx, CatalogQuery{Search: "a%"})
 	if err != nil {
 		t.Fatalf("CatalogList percent search: %v", err)
 	}
@@ -162,7 +163,7 @@ func TestCatalogQuery(t *testing.T) {
 	_ = count
 
 	// --- Assert: tag filter exact ---
-	tagResults, count, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, TagID: &int64(1)})
+	tagResults, count, err := repo.CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, TagID: &int64(1)})
 	if err != nil {
 		t.Fatalf("CatalogList tag filter: %v", err)
 	}
@@ -182,22 +183,22 @@ func TestCatalogQuery(t *testing.T) {
 
 	// --- Assert: sort name ASC/DESC + size + added(ID order) ---
 	// name ASC
-	nameASC, _, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, Sort: "name", Asc: true})
+	nameASC, _, err := repo.CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, Sort: "name", Asc: true})
 	if err != nil {
 		t.Fatalf("CatalogList sort name ASC: %v", err)
 	}
 	// name DESC
-	nameDESC, _, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, Sort: "name", Asc: false})
+	nameDESC, _, err := repo.CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, Sort: "name", Asc: false})
 	if err != nil {
 		t.Fatalf("CatalogList sort name DESC: %v", err)
 	}
 	// size ASC
-	sizeASC, _, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, Sort: "size", Asc: true})
+	sizeASC, _, err := repo.CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, Sort: "size", Asc: true})
 	if err != nil {
 		t.Fatalf("CatalogList sort size ASC: %v", err)
 	}
 	// added ASC
-	addedASC, _, err := db.MediaRepo().CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, Sort: "added", Asc: true})
+	addedASC, _, err := repo.CatalogList(ctx, CatalogQuery{Filter: CatalogFilterAll, Sort: "added", Asc: true})
 	if err != nil {
 		t.Fatalf("CatalogList sort added ASC: %v", err)
 	}
@@ -208,11 +209,11 @@ func TestCatalogQuery(t *testing.T) {
 	_ = addedASC
 
 	// --- Assert: SetFavoriteBatch(false) un-favorites ---
-	_, err = db.MediaRepo().SetFavoriteBatch(ctx, []int64{logicalToDB[3]}, false)
+	_, err = repo.SetFavoriteBatch(ctx, []int64{logicalToDB[3]}, false)
 	if err != nil {
 		t.Fatalf("SetFavoriteBatch un-favorite: %v", err)
 	}
-	m3After, err := db.MediaRepo().GetByID(ctx, logicalToDB[3])
+	m3After, err := repo.GetByID(ctx, logicalToDB[3])
 	if err != nil {
 		t.Fatalf("GetByID after un-fav: %v", err)
 	}
