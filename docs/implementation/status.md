@@ -1,0 +1,39 @@
+# Implementation Status
+
+Single source of truth tracking every vertical-slice feature, active bug, app flow, and custom component for **Painless** (`painless-new`).
+
+- **Last updated:** 2026-12-26
+- **Indexes:** [Features](../features/README.md) · [Bugs](../bugs/README.md) · [App Flows](../flows/README.md) · [Custom UI Components](../components/README.md) · [Workflow](README.md)
+
+## Features (Vertical Slices — Logic + Onevra UI in Sync)
+
+| # | Feature | Status | Doc | Flow | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | Onevra App Shell & Live Drive Detection (`app-shell-and-drives`) | Pending | [index](../features/README.md) | [drive-onboarding.md](../flows/drive-onboarding.md) | Next up: install Onevra, Black Box Theater theme, `shells/sidebar`, `LibrarySession`, real drive polling + Drive Picker |
+| 2 | Portable SQLite Library, Per-Drive Config & Dashboard (`portable-library-and-dashboard`) | Pending | [index](../features/README.md) | [drive-onboarding.md](../flows/drive-onboarding.md) | `.media_library.db` (`modernc.org/sqlite`), `<drive>/.painless/settings.json` (`album_location`, `load_thumbs`, `autoplay`), Dashboard + Onevra storage treemap/charts |
+| 3 | Concurrent Scanner, Duplicate Compare & Safe Staging (`discover-scanner-and-staging`) | Pending | [index](../features/README.md) | [discover-and-staging.md](../flows/discover-and-staging.md) | Walker, SHA-256 dedupe, ignorelist, atomic moves + journal, `image_compare`, `HoldToConfirm` |
+| 4 | Thumbnail Pipeline & Virtualized Media Catalog (`thumbnails-and-media-catalog`) | Pending | [index](../features/README.md) | [browse-and-organize.md](../flows/browse-and-organize.md) | ffmpeg WebP cache + LRU + CPU throttler, `MediaCard`, `GridView`, FTS5 search, filters, batch select |
+| 5 | Albums Gallery, Consolidation & First-Class Tags (`albums-and-tags`) | Pending | [index](../features/README.md) | [browse-and-organize.md](../flows/browse-and-organize.md) | Album folder sync, gallery + detail views, Onevra `Dialog` CRUD/merge, `TagInput` |
+| 6 | High-Res Photo Viewer, Video Player & EXIF Right Rail (`media-viewer-and-inspector`) | Pending | [index](../features/README.md) | [media-viewing.md](../flows/media-viewing.md) | `components/gesture` zoom/pan, ffmpeg video player + throttle, collapsible `Right` `InspectorRail` |
+| 7 | Global Command Palette & Shortcuts (`command-palette-and-shortcuts`) | Pending | [index](../features/README.md) | [browse-and-organize.md](../flows/browse-and-organize.md) | `Cmd/Ctrl+K` via Onevra `components/command` across drives, screens, albums, actions |
+| 8 | Drive Settings UI, Atomic DB Backup/Restore & Live System Logs (`settings-backups-and-logs`) | Pending | [index](../features/README.md) | [backup-sync-and-exit.md](../flows/backup-sync-and-exit.md) | `components.Settings` UI for per-drive config & theme, `VACUUM INTO` + `LibrarySession` reopen restore, live log viewer |
+| 9 | Mobile Companion LAN Sync & Byte-Range Streaming (`mobile-sync-and-streaming`) | Pending | [index](../features/README.md) | [backup-sync-and-exit.md](../flows/backup-sync-and-exit.md) | Token-auth HTTP server (`51790`), HTTP 206 streaming, uploads, pairing QR |
+| 10 | Google Drive Cloud Backup (`cloud-backup-gdrive`) | Pending | [index](../features/README.md) | [backup-sync-and-exit.md](../flows/backup-sync-and-exit.md) | Google Drive API v3 service-account DB snapshot backup + async connection test |
+
+## Active Bugs
+
+None. See [Bugs Index](../bugs/README.md).
+
+| ID | Summary | Severity | Status | Feature | Flow |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| — | — | — | — | — | — |
+
+## App Flows
+
+| Flow | Status | Doc |
+| :--- | :--- | :--- |
+| 1. Drive Onboarding | Planned | [drive-onboarding.md](../flows/drive-onboarding.md) |
+| 2. Discover & Staging | Planned | [discover-and-staging.md](../flows/discover-and-staging.md) |
+| 3. Browse & Organize | Planned | [browse-and-organize.md](../flows/browse-and-organize.md) |
+| 4. Media Viewing | Planned | [media-viewing.md](../flows/media-viewing.md) |
+| 5. Backup, Sync & Exit | Planned | [backup-sync-and-exit.md](../flows/backup-sync-and-exit.md) |
