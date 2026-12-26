@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"painless-new/internal/domain"
+	"painless-new/internal/storage"
 )
 
 type stubDetector struct {
@@ -145,4 +147,93 @@ func TestStoreConcurrencyAndAppearanceCycle(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestAppCatalogNavigationAndLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(dir, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = storage.NewMediaRepo(db).InsertBatch(context.Background(), []domain.MediaItem{
+		{
+			FileHash:             "hash-sunset",
+			OriginalRelativePath: "photos/sunset.jpg",
+			CurrentRelativePath:  "photos/sunset.jpg",
+			FileSize:             2048,
+			MIMEType:             "image/jpeg",
+		},
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := domain.DriveInfo{
+		ID:             dir,
+		Name:           "CatalogDrive",
+		Type:           domain.DriveTypeExternal,
+		Path:           dir,
+		FileSystem:     "exfat",
+		TotalBytes:     50 * 1024 * 1024 * 1024,
+		FreeBytes:      20 * 1024 * 1024 * 1024,
+		UsedPercentage: 60,
+	}
+	a := New(Options{Detector: stubDetector{list: []domain.DriveInfo{drv}}})
+	defer a.Close()
+
+	changed := make(chan struct{}, 1)
+	unsub := a.Store().Bus().Subscribe(func(evt Event) {
+		if evt.Kind == EventCatalogChanged {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsub()
+
+	a.SelectDrive(drv)
+	if a.Session().Active() == nil {
+		t.Fatal("expected active session after SelectDrive")
+	}
+
+	tt := ui.NewTester(a.View, 1024, 760)
+	if err := tt.Click("Catalog"); err != nil {
+		t.Fatal(err)
+	}
+	if a.Store().Snapshot().Screen != domain.ScreenCatalog {
+		t.Fatalf("expected ScreenCatalog, got %v", a.Store().Snapshot().Screen)
+	}
+
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for {
+		snap := a.Catalog().Snapshot()
+		if !snap.Loading && len(snap.Items) == 1 {
+			break
+		}
+		select {
+		case <-changed:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for catalog item load, snap=%+v", snap)
+		}
+	}
+
+	tt.Frame()
+	if !tt.HasText("sunset.jpg") {
+		t.Fatalf("expected sunset.jpg in catalog view, texts: %q", tt.Texts())
+	}
+	if !tt.HasText("1 items") {
+		t.Fatalf("expected '1 items' in catalog view, texts: %q", tt.Texts())
+	}
+
+	a.DisconnectDrive()
+	snap := a.Catalog().Snapshot()
+	if snap.Drive != nil || len(snap.Items) != 0 {
+		t.Fatalf("expected catalog detached after DisconnectDrive, got drive=%+v items=%d", snap.Drive, len(snap.Items))
+	}
 }

@@ -14,6 +14,7 @@ const (
 	EventScreenChanged      EventKind = "screen_changed"
 	EventAppearanceChanged  EventKind = "appearance_changed"
 	EventDiscoverChanged    EventKind = "discover_changed"
+	EventCatalogChanged     EventKind = "catalog_changed"
 	EventToast              EventKind = "toast"
 )
 

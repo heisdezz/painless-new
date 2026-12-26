@@ -13,6 +13,7 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 	"github.com/oneo-me/onevra/source/shells/sidebar"
 	"painless-new/internal/domain"
+	"painless-new/internal/features/catalog"
 	"painless-new/internal/features/dashboard"
 	"painless-new/internal/features/discover"
 	"painless-new/internal/features/drives"
@@ -31,6 +32,7 @@ type App struct {
 	monitor   *drives.Monitor
 	dashboard *dashboard.Controller
 	discover  *discover.Controller
+	catalog   *catalog.Controller
 	shell     *sidebar.Shell
 
 	ctx    context.Context
@@ -56,6 +58,7 @@ func New(opts Options) *App {
 		drives:    drives.NewService(opts.Detector),
 		dashboard: dashboard.NewController(),
 		discover:  discover.NewController(),
+		catalog:   catalog.NewController(),
 		ctx:       ctx,
 		cancel:    cancel,
 	}
@@ -67,9 +70,14 @@ func New(opts Options) *App {
 	a.discover.OnMediaChanged = func() {
 		if active := a.session.Active(); active != nil {
 			a.RefreshDashboardData(*active)
+			a.catalog.Refresh()
 			a.store.Bus().Publish(Event{Kind: EventDiscoverChanged})
 		}
 	}
+	a.catalog.OnNotify = a.store.Notify
+	a.catalog.OnStateChanged = func() { a.store.Bus().Publish(Event{Kind: EventCatalogChanged}) }
+	a.catalog.OnOpen = func(_ domain.MediaItem) { a.store.Navigate(domain.ScreenViewer) }
+	a.catalog.OnDiscover = func() { a.store.Navigate(domain.ScreenDiscover) }
 	a.discover.OnConfigSaved = func(cfg driveconfig.Settings) {
 		a.session.UpdateConfig(cfg)
 		if active := a.session.Active(); active != nil {
@@ -158,6 +166,9 @@ func (a *App) Dashboard() *dashboard.Controller { return a.dashboard }
 // Discover returns the discover and staging controller.
 func (a *App) Discover() *discover.Controller { return a.discover }
 
+// Catalog returns the media catalog controller.
+func (a *App) Catalog() *catalog.Controller { return a.catalog }
+
 // Shell returns the Onevra sidebar shell (nil in headless test mode).
 func (a *App) Shell() *sidebar.Shell { return a.shell }
 
@@ -171,6 +182,9 @@ func (a *App) Close() {
 	}
 	if a.discover != nil {
 		a.discover.CancelAndWait()
+	}
+	if a.catalog != nil {
+		a.catalog.CancelAndWait()
 	}
 	if a.session != nil {
 		a.session.Close()
@@ -191,7 +205,9 @@ func (a *App) SelectDrive(d domain.DriveInfo) {
 		return
 	}
 	a.session.OnClose(a.discover.CancelAndWait)
+	a.session.OnClose(a.catalog.CancelAndWait)
 	a.discover.Attach(&opened, a.session.DB(), a.session.Config())
+	a.catalog.Attach(&opened, a.session.DB(), a.session.Config())
 	a.store.SetActiveDrive(opened)
 	a.store.Navigate(domain.ScreenDashboard)
 	a.RefreshDashboardData(opened)
@@ -231,6 +247,7 @@ func (a *App) DisconnectDrive() {
 	active := a.session.Active()
 	a.session.Close()
 	a.discover.Attach(nil, nil, a.session.Config())
+	a.catalog.Attach(nil, nil, a.session.Config())
 	a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 	a.store.ClearActiveDrive()
 	if active != nil {
@@ -272,6 +289,7 @@ func (a *App) handleDrivesUpdate(list []domain.DriveInfo, events []domain.DriveE
 			if active != nil && active.ID == evt.Drive.ID {
 				a.session.Close()
 				a.discover.Attach(nil, nil, a.session.Config())
+				a.catalog.Attach(nil, nil, a.session.Config())
 				a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 				a.store.ClearActiveDrive()
 				a.store.Notify(fmt.Sprintf("Active drive disconnected: %s", evt.Drive.Name), components.ToastWarning)
@@ -440,6 +458,19 @@ func (a *App) buildContent(c *ui.Context) {
 			return
 		}
 		a.dashboard.View(c, topInset)
+
+	case domain.ScreenCatalog:
+		if snap.ActiveDrive == nil {
+			emptystate.EmptyState(c, emptystate.Options{
+				Icon:        lucide.HardDrive,
+				Title:       "No drive selected",
+				Description: "Select a drive from Home to access your portable media library.",
+				ActionLabel: "Choose Drive",
+				OnAction:    func() { a.store.Navigate(domain.ScreenDashboard) },
+			})
+			return
+		}
+		a.catalog.View(c, topInset)
 
 	case domain.ScreenDiscover:
 		a.discover.View(c, topInset)
