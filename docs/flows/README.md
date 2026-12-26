@@ -27,7 +27,7 @@ Living map of how users and system processes move through Painless from launchin
 | # | Flow | Actor | Status | Planned Slices | Known Bugs |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | [Drive Onboarding](drive-onboarding.md) | User / Drive Monitor | Live | `app-shell-and-drives`, `portable-library-and-dashboard` | — |
-| 2 | [Discover & Staging](discover-and-staging.md) | User / Scanner Worker | Planned | `discover-scanner-and-staging` | — |
+| 2 | [Discover & Staging](discover-and-staging.md) | User / Scanner Worker | Live | `discover-scanner-and-staging` | — |
 | 3 | [Browse & Organize](browse-and-organize.md) | User / Thumb Worker | Planned | `thumbnails-and-media-catalog`, `albums-and-tags`, `command-palette-and-shortcuts` | — |
 | 4 | [Media Viewing](media-viewing.md) | User / Media Decoder | Planned | `media-viewer-and-inspector` | — |
 | 5 | [Backup, Sync & Exit](backup-sync-and-exit.md) | User / Sync & Backup Workers | Planned | `settings-backups-and-logs`, `mobile-sync-and-streaming`, `cloud-backup-gdrive` | — |

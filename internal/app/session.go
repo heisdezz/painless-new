@@ -143,6 +143,13 @@ func (s *LibrarySession) Config() driveconfig.Settings {
 	return s.config
 }
 
+// UpdateConfig updates the in-memory config copy after a persisted save.
+func (s *LibrarySession) UpdateConfig(cfg driveconfig.Settings) {
+	s.mu.Lock()
+	s.config = cfg
+	s.mu.Unlock()
+}
+
 // Stats computes fresh dashboard stats from the catalog (empty when no DB).
 func (s *LibrarySession) Stats() (domain.LibraryStats, error) {
 	db := s.DB()

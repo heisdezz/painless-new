@@ -14,7 +14,9 @@ import (
 	"github.com/oneo-me/onevra/source/shells/sidebar"
 	"painless-new/internal/domain"
 	"painless-new/internal/features/dashboard"
+	"painless-new/internal/features/discover"
 	"painless-new/internal/features/drives"
+	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/lib/format"
 	"painless-new/internal/ui/components/emptystate"
 	"painless-new/internal/ui/components/storagegauge"
@@ -28,6 +30,7 @@ type App struct {
 	drives    *drives.Service
 	monitor   *drives.Monitor
 	dashboard *dashboard.Controller
+	discover  *discover.Controller
 	shell     *sidebar.Shell
 
 	ctx    context.Context
@@ -52,12 +55,27 @@ func New(opts Options) *App {
 		session:   NewLibrarySession(),
 		drives:    drives.NewService(opts.Detector),
 		dashboard: dashboard.NewController(),
+		discover:  discover.NewController(),
 		ctx:       ctx,
 		cancel:    cancel,
 	}
 	a.dashboard.OnRefresh = a.RefreshDashboard
 	a.dashboard.OnDisconnect = a.DisconnectDrive
 	a.dashboard.OnDiscover = func() { a.store.Navigate(domain.ScreenDiscover) }
+	a.discover.OnNotify = a.store.Notify
+	a.discover.OnStateChanged = func() { a.store.Bus().Publish(Event{Kind: EventDiscoverChanged}) }
+	a.discover.OnMediaChanged = func() {
+		if active := a.session.Active(); active != nil {
+			a.RefreshDashboardData(*active)
+			a.store.Bus().Publish(Event{Kind: EventDiscoverChanged})
+		}
+	}
+	a.discover.OnConfigSaved = func(cfg driveconfig.Settings) {
+		a.session.UpdateConfig(cfg)
+		if active := a.session.Active(); active != nil {
+			a.RefreshDashboardData(*active)
+		}
+	}
 	a.monitor = drives.NewMonitor(a.drives, drives.DefaultPollInterval, a.handleDrivesUpdate)
 	return a
 }
@@ -115,6 +133,9 @@ func (a *App) Session() *LibrarySession { return a.session }
 // Dashboard returns the dashboard controller.
 func (a *App) Dashboard() *dashboard.Controller { return a.dashboard }
 
+// Discover returns the discover and staging controller.
+func (a *App) Discover() *discover.Controller { return a.discover }
+
 // Shell returns the Onevra sidebar shell (nil in headless test mode).
 func (a *App) Shell() *sidebar.Shell { return a.shell }
 
@@ -125,6 +146,9 @@ func (a *App) Close() {
 	}
 	if a.monitor != nil {
 		a.monitor.Stop()
+	}
+	if a.discover != nil {
+		a.discover.CancelAndWait()
 	}
 	if a.session != nil {
 		a.session.Close()
@@ -144,6 +168,8 @@ func (a *App) SelectDrive(d domain.DriveInfo) {
 		a.store.Notify(fmt.Sprintf("Could not open library on %s: %s", d.Name, err.Error()), components.ToastError)
 		return
 	}
+	a.session.OnClose(a.discover.CancelAndWait)
+	a.discover.Attach(&opened, a.session.DB(), a.session.Config())
 	a.store.SetActiveDrive(opened)
 	a.store.Navigate(domain.ScreenDashboard)
 	a.RefreshDashboardData(opened)
@@ -182,6 +208,7 @@ func (a *App) RefreshDashboard() {
 func (a *App) DisconnectDrive() {
 	active := a.session.Active()
 	a.session.Close()
+	a.discover.Attach(nil, nil, a.session.Config())
 	a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 	a.store.ClearActiveDrive()
 	if active != nil {
@@ -222,6 +249,7 @@ func (a *App) handleDrivesUpdate(list []domain.DriveInfo, events []domain.DriveE
 		case domain.DriveEventUnmounted:
 			if active != nil && active.ID == evt.Drive.ID {
 				a.session.Close()
+				a.discover.Attach(nil, nil, a.session.Config())
 				a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 				a.store.ClearActiveDrive()
 				a.store.Notify(fmt.Sprintf("Active drive disconnected: %s", evt.Drive.Name), components.ToastWarning)
@@ -390,6 +418,9 @@ func (a *App) buildContent(c *ui.Context) {
 			return
 		}
 		a.dashboard.View(c, topInset)
+
+	case domain.ScreenDiscover:
+		a.discover.View(c, topInset)
 
 	case domain.ScreenSettings:
 		emptystate.EmptyState(c, emptystate.Options{

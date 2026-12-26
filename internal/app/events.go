@@ -13,6 +13,7 @@ const (
 	EventActiveDriveChanged EventKind = "active_drive_changed"
 	EventScreenChanged      EventKind = "screen_changed"
 	EventAppearanceChanged  EventKind = "appearance_changed"
+	EventDiscoverChanged    EventKind = "discover_changed"
 	EventToast              EventKind = "toast"
 )
 
