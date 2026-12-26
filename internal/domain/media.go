@@ -43,6 +43,7 @@ type MediaItem struct {
 	MetadataJSON         string    `json:"metadata_json,omitempty"`
 	AlbumID              *int64    `json:"album_id,omitempty"`
 	CreatedAt            time.Time `json:"created_at"`
+	IsFavorite           bool      `json:"is_favorite"`
 }
 
 // Kind returns the media family derived from MIMEType.

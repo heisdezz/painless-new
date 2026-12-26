@@ -14,6 +14,23 @@ import (
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("record not found")
 
+// Scanner is an interface that both *sql.Row and *sql.Rows satisfy,
+// via their Scan(...any) error method, so a single helper can work
+// with query results from QueryRowContext or QueryContext.
+type Scanner interface {
+	Scan(...any) error
+}
+
+// scanMediaItemRow scans a single media item row from a *sql.Row or *sql.Rows.
+// It populates all fields of m including IsFavorite.
+func scanMediaItemRow(m *domain.MediaItem, s Scanner) error {
+	return s.Scan(
+		&m.ID, &m.FileHash, &m.OriginalRelativePath, &m.CurrentRelativePath,
+		&m.FileSize, &m.MIMEType, &m.DurationSeconds, &m.MetadataJSON,
+		&m.AlbumID, &m.CreatedAt, &m.IsFavorite,
+	)
+}
+
 // MediaRepo provides CRUD and batch operations over media_items.
 type MediaRepo struct {
 	db *sql.DB
@@ -91,30 +108,17 @@ func (r *MediaRepo) GetByID(ctx context.Context, id int64) (domain.MediaItem, er
 	if r == nil || r.db == nil {
 		return m, ErrNotFound
 	}
-	var dur, album sql.NullInt64
-	var created sql.NullTime
-	err := r.db.QueryRowContext(ctx, `
+	query := `
 		SELECT id, file_hash, original_relative_path, current_relative_path,
-			file_size, mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at
-		FROM media_items WHERE id = ?`, id).
-		Scan(&m.ID, &m.FileHash, &m.OriginalRelativePath, &m.CurrentRelativePath,
-			&m.FileSize, &m.MIMEType, &dur, &m.MetadataJSON, &album, &created)
+			file_size, mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at, is_favorite
+		FROM media_items WHERE id = ?`
+	row := r.db.QueryRowContext(ctx, query)
+	err := scanMediaItemRow(&m, row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
 	if err != nil {
 		return m, err
-	}
-	if dur.Valid {
-		v := int(dur.Int64)
-		m.DurationSeconds = &v
-	}
-	if album.Valid {
-		v := album.Int64
-		m.AlbumID = &v
-	}
-	if created.Valid {
-		m.CreatedAt = created.Time
 	}
 	return m, nil
 }
@@ -125,30 +129,17 @@ func (r *MediaRepo) GetByHash(ctx context.Context, hash string) (domain.MediaIte
 	if r == nil || r.db == nil || hash == "" {
 		return m, ErrNotFound
 	}
-	var dur, album sql.NullInt64
-	var created sql.NullTime
-	err := r.db.QueryRowContext(ctx, `
+	query := `
 		SELECT id, file_hash, original_relative_path, current_relative_path,
-			file_size, mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at
-		FROM media_items WHERE file_hash = ? LIMIT 1`, hash).
-		Scan(&m.ID, &m.FileHash, &m.OriginalRelativePath, &m.CurrentRelativePath,
-			&m.FileSize, &m.MIMEType, &dur, &m.MetadataJSON, &album, &created)
+			file_size, mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at, is_favorite
+		FROM media_items WHERE file_hash = ? LIMIT 1`
+	row := r.db.QueryRowContext(ctx, query)
+	err := scanMediaItemRow(&m, row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
 	if err != nil {
 		return m, err
-	}
-	if dur.Valid {
-		v := int(dur.Int64)
-		m.DurationSeconds = &v
-	}
-	if album.Valid {
-		v := album.Int64
-		m.AlbumID = &v
-	}
-	if created.Valid {
-		m.CreatedAt = created.Time
 	}
 	return m, nil
 }

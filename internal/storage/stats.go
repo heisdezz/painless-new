@@ -106,7 +106,7 @@ func (d *DB) Stats(ctx context.Context) (domain.LibraryStats, error) {
 func d_recentMedia(ctx context.Context, db *sql.DB, limit int) ([]domain.MediaItem, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT id, file_hash, original_relative_path, current_relative_path, file_size,
-			mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at
+			mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at, is_favorite
 		FROM media_items ORDER BY created_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("recent media: %w", err)
@@ -115,23 +115,8 @@ func d_recentMedia(ctx context.Context, db *sql.DB, limit int) ([]domain.MediaIt
 	items := []domain.MediaItem{}
 	for rows.Next() {
 		var m domain.MediaItem
-		var dur sql.NullInt64
-		var album sql.NullInt64
-		var created sql.NullTime
-		if err := rows.Scan(&m.ID, &m.FileHash, &m.OriginalRelativePath, &m.CurrentRelativePath,
-			&m.FileSize, &m.MIMEType, &dur, &m.MetadataJSON, &album, &created); err != nil {
+		if err := scanMediaItemRow(&m, rows); err != nil {
 			return nil, err
-		}
-		if dur.Valid {
-			v := int(dur.Int64)
-			m.DurationSeconds = &v
-		}
-		if album.Valid {
-			v := album.Int64
-			m.AlbumID = &v
-		}
-		if created.Valid {
-			m.CreatedAt = created.Time
 		}
 		items = append(items, m)
 	}
