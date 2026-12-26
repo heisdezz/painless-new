@@ -1,8 +1,8 @@
 # Browse & Organize
 
-- **Status:** Planned
+- **Status:** Partial
 - **Actor:** User / Thumbnail Worker Pool
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-27
 - **Previous flow:** [Drive Onboarding](drive-onboarding.md) · [Discover & Staging](discover-and-staging.md)
 - **Next flow:** [Media Viewing](media-viewing.md)
 - **Master map:** [App Flows](README.md) · [Implementation Status](../implementation/status.md)
@@ -13,15 +13,15 @@
 
 ## Steps
 
-### Step 1: Browse & Filter Media Catalog *(Planned)*
+### Step 1: Browse & Filter Media Catalog *(Live)*
 
-- **Route / Trigger:** `ScreenCatalog` via sidebar, Dashboard link, or `Cmd/Ctrl+K`.
-- **Action:** Render media items in a virtualized `components.GridView` using `MediaCard` tiles backed by the async ffmpeg/WebP thumbnail pipeline (`.media_thumbnails/` + in-memory LRU cache) when the drive's `load_thumbs` setting is enabled (falling back to lightweight typed placeholders when `load_thumbs` is off). Filter bar fits at `922px` window width: FTS5/LIKE search (`components.TextBox`), media-type segmented tabs (`All` / `Images` / `Videos` / `Favorites`), tag filter, and sort selector initialized from the drive's `default_sort` / `default_sort_order` (`Date`, `Added`, `Name`, `Size`, asc/desc).
+- **Route / Trigger:** `ScreenCatalog` via sidebar, Dashboard link, or `Cmd/Ctrl+K` *(palette Planned in Slice 7)*.
+- **Action:** Render media items in a virtualized `components.GridView` using [`MediaCard`](../components/mediacard.md) tiles backed by the async ffmpeg/WebP thumbnail pipeline (`.media_thumbnails/` + 256-entry in-memory LRU cache) when the drive's `load_thumbs` setting is enabled (falling back to lightweight typed placeholders when `load_thumbs` is off). Filter bar provides FTS5/LIKE search (`components.TextBox`), media-type segmented tabs (`All` / `Images` / `Videos` / `Favorites`), tag filter (`components.Select`), and sort selector initialized from the drive's `default_sort` / `default_sort_order` (`Date`, `Added`, `Name`, `Size`, asc/desc toggle).
 - **Next / Branch:**
-  - Single-click a card → opens [Media Viewing](media-viewing.md).
-  - `Cmd/Ctrl`-click or `Shift`-click → builds multi-selection and reveals floating selection action bar (`components.FloatingButtonGroup`).
-  - No matching items → render `EmptyState` with **Clear Filters** or **Go to Discover** action.
-- **Feature:** `thumbnails-and-media-catalog` *(Pending)*
+  - Single-click selects a tile; `Cmd/Ctrl`-click or `Shift`-click builds multi-selection and reveals the bottom-center floating selection bar (`components.FloatingButtonGroup`) with **Favorite / Unfavorite** (disabled and rejected with a warning on read-only drives) and **Clear selection**. Tag, Move, and Delete actions are deferred to Slice 5 (`albums-and-tags`).
+  - Double-click or `Enter` (`OnSubmit`) opens the item via `OnOpen` → `ScreenViewer` (currently a placeholder until Slice 6).
+  - Empty library → `EmptyState` with **Go to Discover** (or **Refresh** on read-only drives); no matching items → `EmptyState` with **Clear Filters**; query error → `EmptyState` with **Retry**.
+- **Feature:** [Thumbnail Pipeline & Virtualized Media Catalog](../features/thumbnails-and-media-catalog.md) *(Done)*
 - **Known bugs:** None.
 
 ### Step 2: Manage Albums & Tags *(Planned)*
@@ -51,5 +51,5 @@
 
 ## Edge Cases & Recovery
 
-- **Missing thumbnail or missing ffmpeg:** Image thumbnails fall back to pure-Go decoding; video thumbnails degrade gracefully to a typed placeholder icon with a clear non-blocking warning in logs.
+- **Missing thumbnail or missing ffmpeg:** Image thumbnails fall back to pure-Go JPEG decoding cached under the `.webp` filename and content-sniffed on decode (e.g., `ui.DecodeImage`); video thumbnails degrade gracefully to a typed placeholder icon with a single non-blocking warning toast per attach.
 - **Read-only drive:** Search, filter, browse, and viewing stay fully enabled; album CRUD, tagging, move, and delete actions are hidden/disabled.

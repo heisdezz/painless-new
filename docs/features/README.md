@@ -2,7 +2,7 @@
 
 Index of vertical-slice features for Painless (`painless-new`). Every feature ships **both logic and Onevra UI wired together** so it can be previewed live in `go tool mygo dev`.
 
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-27
 - **Tracker:** [Implementation Status](../implementation/status.md) · [App Flows](../flows/README.md) · [Custom UI Components](../components/README.md)
 
 ## Feature Index
@@ -14,7 +14,7 @@ Each row gets its dedicated `docs/features/<feature-slug>.md` document as soon a
 | 1 | `app-shell-and-drives` | Onevra App Shell & Live Drive Detection | Done | `internal/domain`, `internal/ui/theme`, `internal/app` (`shells/sidebar`, `LibrarySession`, event bus, UI bridge), `internal/features/drives` (`gopsutil` + 3s poll + Drive Picker UI) | [Drive Onboarding](../flows/drive-onboarding.md) | [app-shell-and-drives.md](app-shell-and-drives.md) |
 | 2 | `portable-library-and-dashboard` | Portable SQLite Library, Per-Drive Config & Dashboard | Done | `internal/storage` (`.media_library.db`, `modernc.org/sqlite`, WAL, migrations v1–v3, FTS5), `internal/lib/driveconfig` (`<drive>/.painless/settings.json`: `album_location`, `load_thumbs`, `autoplay`, etc.), `internal/features/dashboard` (header, `StorageGauge`, Onevra `treemap`/`chart` breakdown, recent strips) | [Drive Onboarding](../flows/drive-onboarding.md) | [portable-library-and-dashboard.md](portable-library-and-dashboard.md) |
 | 3 | `discover-scanner-and-staging` | Concurrent Scanner, Duplicate Compare & Safe Staging | Done | `internal/features/discover` (walker, `filetype`, EXIF/ffprobe, SHA-256 + sparse-hash dedupe, ignorelist, atomic `renameat2`/EXDEV staging + journal, `TableVirtualized`, `image_compare`, `HoldToConfirm`) | [Discover & Staging](../flows/discover-and-staging.md) | [discover-scanner-and-staging.md](discover-scanner-and-staging.md) |
-| 4 | `thumbnails-and-media-catalog` | Thumbnail Pipeline & Virtualized Media Catalog | Pending | `internal/features/catalog` (ffmpeg WebP cache + LRU + CPU throttler, `MediaCard`, `GridView`, FTS5 search, type/tag/favorite filters, multi-select + `FloatingButtonGroup`) | [Browse & Organize](../flows/browse-and-organize.md) | — |
+| 4 | `thumbnails-and-media-catalog` | Thumbnail Pipeline & Virtualized Media Catalog | Done | `internal/features/catalog` (ffmpeg WebP cache + pure-Go JPEG fallback + LRU + CPU throttler, `MediaCard`, `GridView`, FTS5/LIKE search, type/tag/favorite filters, multi-select + `FloatingButtonGroup`) | [Browse & Organize](../flows/browse-and-organize.md) | [thumbnails-and-media-catalog.md](thumbnails-and-media-catalog.md) |
 | 5 | `albums-and-tags` | Albums Gallery, Consolidation & First-Class Tags | Pending | `internal/storage` album/tag repos + `internal/features/albums` (folder sync, gallery + detail views, Onevra `Dialog` CRUD, merge, `TagInput`, move-to-album modal) | [Browse & Organize](../flows/browse-and-organize.md) | — |
 | 6 | `media-viewer-and-inspector` | High-Res Photo Viewer, Video Player & EXIF Right Rail | Pending | `internal/features/viewer` (`components/gesture` zoom/pan, ffmpeg video player + throttler, unboxed top/transport bars, collapsible `shells/sidebar` `Right` `InspectorRail`) | [Media Viewing](../flows/media-viewing.md) | — |
 | 7 | `command-palette-and-shortcuts` | Global Command Palette (`Cmd/Ctrl+K`) & Shortcuts | Pending | `internal/features/palette` (Onevra `components/command` indexing drives, screens, albums, quick actions + global shortcut dispatch) | [Browse & Organize](../flows/browse-and-organize.md) | — |

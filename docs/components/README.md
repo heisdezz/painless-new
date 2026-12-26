@@ -2,7 +2,7 @@
 
 Index of reusable custom UI components built for Painless under `internal/ui/components/`. **Always check this index and Onevra's built-in catalog before creating a new UI component.**
 
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-27
 - **Tracker:** [Implementation Status](../implementation/status.md) · [Architecture](../architecture.md)
 
 ## Reuse-First Policy (Onevra Before Custom)
@@ -35,13 +35,13 @@ go list -m -f '{{.Dir}}' github.com/oneo-me/onevra/source
 
 ## Custom Component Index
 
-No custom components have been built yet. Planned reusable widgets will be registered here as their vertical slices ship:
+Reusable custom widgets are registered here as their vertical slices ship:
 
 | Component | Path | Status | Purpose | Key Props / Params | Used In | Doc |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `EmptyState` | `internal/ui/components/emptystate` | Live | Consistent empty/disconnected placeholder with Lucide icon, title, subtitle, and optional action | `Icon`, `Title`, `Description`, `ActionLabel`, `OnAction` | [App Shell & Drives](../features/app-shell-and-drives.md) | — |
 | `StorageGauge` | `internal/ui/components/storagegauge` | Live | Drive capacity bar with semantic color thresholds (neutral <85%, amber ≥85%, red ≥95%) | `UsedBytes`, `TotalBytes`, `UsedPercent`, `Compact`, `Label` | [App Shell & Drives](../features/app-shell-and-drives.md) | — |
-| `MediaCard` | `internal/ui/components/mediacard` | Planned | Thumbnail tile with single-click open, Cmd/Shift multi-select border, video duration badge, and skeleton state | `Item`, `Thumb`, `Selected`, `OnOpen`, `OnSelect` | Dashboard, Catalog, Albums | — |
+| `MediaCard` | `internal/ui/components/mediacard` | Live | Presentational thumbnail tile with selection outline, favorite badge, video duration pill, and skeleton/icon states | `Item`, `Thumb`, `State`, `Selected` | [Catalog](../features/thumbnails-and-media-catalog.md) *(future: Dashboard, Albums)* | [mediacard.md](mediacard.md) |
 | `InspectorRail` | `internal/ui/components/inspectorrail` | Planned | Fixed-width hairline-divided key/value metadata rail with format badge and copy actions | `Item`, `Meta`, `OnCopy` | Viewer, Discover | — |
 
 ## Documentation Rules for Custom Components
