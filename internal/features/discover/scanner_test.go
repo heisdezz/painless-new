@@ -44,6 +44,12 @@ func TestIgnoreRules(t *testing.T) {
 	if !ShouldIgnoreDir("2026/temp_cache", []string{"temp"}) {
 		t.Error("expected substring pattern to match")
 	}
+	if !ShouldIgnoreDir("DCIM/raw", []string{"DCIM/raw/"}) || !ShouldIgnoreDir("DCIM/raw/burst", []string{"DCIM/raw/"}) {
+		t.Error("expected nested trailing-slash pattern to match directory and descendants")
+	}
+	if ShouldIgnoreDir("Trips/raw", []string{"DCIM/raw/"}) {
+		t.Error("expected nested trailing-slash pattern not to match sibling dir")
+	}
 	if !ShouldIgnoreFile("DCIM/._IMG_001.JPG", nil) || !ShouldIgnoreFile(".media_library.db-wal", nil) {
 		t.Error("expected AppleDouble and DB WAL files to be ignored")
 	}

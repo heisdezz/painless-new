@@ -63,6 +63,11 @@ type Controller struct {
 	compareLoadErr string
 	compareLoading bool
 
+	// Native picker hooks (wired by internal/app.Open to mygo.Dialog.Open).
+	// Always invoked in a background goroutine so the UI thread never blocks.
+	DirectoryPicker  func(title, defaultPath string) (string, error)
+	IgnorePathPicker func(title, defaultPath string, directory bool) ([]string, error)
+
 	// Callbacks wired by internal/app
 	OnNotify       func(text, toastType string)
 	OnStateChanged func()
@@ -443,6 +448,196 @@ func (c *Controller) AddCustomIgnore() {
 // ResetIgnorePatterns clears custom ignore rules (protected defaults remain active).
 func (c *Controller) ResetIgnorePatterns() {
 	c.saveIgnorePatterns([]string{})
+}
+
+// RemoveIgnorePattern removes a single custom ignore rule and persists it.
+func (c *Controller) RemoveIgnorePattern(pattern string) {
+	c.mu.RLock()
+	patterns := slices.Clone(c.config.IgnorePatterns)
+	c.mu.RUnlock()
+
+	idx := slices.IndexFunc(patterns, func(s string) bool {
+		return strings.EqualFold(strings.TrimSpace(s), strings.TrimSpace(pattern))
+	})
+	if idx < 0 {
+		return
+	}
+	patterns = slices.Delete(patterns, idx, idx+1)
+	c.saveIgnorePatterns(patterns)
+}
+
+// PickAlbumFolder opens the configured DirectoryPicker off the UI thread,
+// validates the chosen path lies inside the active drive, and saves it.
+func (c *Controller) PickAlbumFolder() {
+	c.mu.RLock()
+	picker := c.DirectoryPicker
+	drv := c.drive
+	if drv == nil || drv.ReadOnly || picker == nil {
+		c.mu.RUnlock()
+		if picker == nil {
+			c.notify("Folder picker unavailable in this session", components.ToastWarning)
+		}
+		return
+	}
+	driveRoot := drv.Path
+	defaultDir := c.config.AlbumDir(driveRoot)
+	c.mu.RUnlock()
+
+	go func() {
+		picked, err := picker("Choose Album Folder", defaultDir)
+		if err != nil {
+			c.notify("Could not open folder picker: "+err.Error(), components.ToastError)
+			return
+		}
+		if strings.TrimSpace(picked) == "" {
+			return
+		}
+		rel, err := relativeInDrive(driveRoot, picked)
+		if err != nil {
+			c.notify("Album folder must be inside the active drive", components.ToastWarning)
+			return
+		}
+		if rel == "" {
+			c.notify("Choose a subfolder for albums rather than the drive root", components.ToastWarning)
+			return
+		}
+		c.mu.Lock()
+		c.albumInput = rel
+		c.mu.Unlock()
+		c.SaveAlbumLocation()
+	}()
+}
+
+// PickScanSubfolder opens the configured DirectoryPicker off the UI thread and
+// sets scanSubfolder to a validated drive-relative path (empty for drive root).
+func (c *Controller) PickScanSubfolder() {
+	c.mu.RLock()
+	picker := c.DirectoryPicker
+	drv := c.drive
+	if drv == nil || drv.ReadOnly || picker == nil {
+		c.mu.RUnlock()
+		if picker == nil {
+			c.notify("Folder picker unavailable in this session", components.ToastWarning)
+		}
+		return
+	}
+	driveRoot := drv.Path
+	defaultDir := driveRoot
+	if sub := strings.TrimSpace(c.scanSubfolder); sub != "" {
+		if abs, err := ValidateScanRoot(driveRoot, sub); err == nil {
+			defaultDir = abs
+		}
+	}
+	c.mu.RUnlock()
+
+	go func() {
+		picked, err := picker("Choose Scan Subfolder", defaultDir)
+		if err != nil {
+			c.notify("Could not open folder picker: "+err.Error(), components.ToastError)
+			return
+		}
+		if strings.TrimSpace(picked) == "" {
+			return
+		}
+		rel, err := relativeInDrive(driveRoot, picked)
+		if err != nil {
+			c.notify("Scan subfolder must be inside the active drive", components.ToastWarning)
+			return
+		}
+		c.mu.Lock()
+		c.scanSubfolder = rel
+		c.mu.Unlock()
+		c.emitChange()
+	}()
+}
+
+// PickIgnorePaths opens the configured IgnorePathPicker (folders or files) off
+// the UI thread, validates each selection lies inside the active drive, and
+// persists newly added relative paths to ignore_patterns.
+func (c *Controller) PickIgnorePaths(directory bool) {
+	c.mu.RLock()
+	picker := c.IgnorePathPicker
+	drv := c.drive
+	if drv == nil || drv.ReadOnly || picker == nil {
+		c.mu.RUnlock()
+		if picker == nil {
+			c.notify("File/folder picker unavailable in this session", components.ToastWarning)
+		}
+		return
+	}
+	driveRoot := drv.Path
+	c.mu.RUnlock()
+
+	title := "Ignore Files"
+	if directory {
+		title = "Ignore Folders"
+	}
+	go func() {
+		picked, err := picker(title, driveRoot, directory)
+		if err != nil {
+			c.notify("Could not open picker: "+err.Error(), components.ToastError)
+			return
+		}
+		if len(picked) == 0 {
+			return
+		}
+
+		c.mu.RLock()
+		patterns := slices.Clone(c.config.IgnorePatterns)
+		c.mu.RUnlock()
+
+		var added, rejected int
+		for _, p := range picked {
+			if strings.TrimSpace(p) == "" {
+				continue
+			}
+			rel, err := relativeInDrive(driveRoot, p)
+			if err != nil || rel == "" {
+				rejected++
+				continue
+			}
+			rule := rel
+			if directory && !strings.HasSuffix(rule, "/") {
+				rule += "/"
+			}
+			exists := slices.ContainsFunc(patterns, func(s string) bool {
+				return strings.EqualFold(strings.TrimSpace(s), rule)
+			})
+			if !exists {
+				patterns = append(patterns, rule)
+				added++
+			}
+		}
+		if rejected > 0 {
+			c.notify(fmt.Sprintf("Skipped %d path(s) outside active drive", rejected), components.ToastWarning)
+		}
+		if added > 0 {
+			c.saveIgnorePatterns(patterns)
+			c.notify(fmt.Sprintf("Added %d ignore rule(s)", added), components.ToastSuccess)
+		}
+	}()
+}
+
+// relativeInDrive converts picked into a clean slash-separated path relative to
+// driveRoot. Returns "" for the drive root itself and an error if picked lies
+// outside driveRoot.
+func relativeInDrive(driveRoot, picked string) (string, error) {
+	abs, err := ValidateScanRoot(driveRoot, picked)
+	if err != nil {
+		return "", err
+	}
+	rootAbs, err := filepath.Abs(driveRoot)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(rootAbs, abs)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." {
+		return "", nil
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 func (c *Controller) saveIgnorePatterns(patterns []string) {

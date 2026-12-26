@@ -104,6 +104,28 @@ func Open() *App {
 	})
 
 	win := a.shell.Window()
+	a.discover.DirectoryPicker = func(title, defaultPath string) (string, error) {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:            win,
+			Title:             title,
+			DefaultPath:       defaultPath,
+			Directory:         true,
+			CreateDirectories: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return "", err
+		}
+		return paths[0], nil
+	}
+	a.discover.IgnorePathPicker = func(title, defaultPath string, directory bool) ([]string, error) {
+		return mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      win,
+			Title:       title,
+			DefaultPath: defaultPath,
+			Directory:   directory,
+			Multiple:    true,
+		})
+	}
 	a.unsub = a.store.Bus().Subscribe(func(evt Event) {
 		if evt.Kind == EventToast && evt.Toast != nil {
 			a.toastMu.Lock()

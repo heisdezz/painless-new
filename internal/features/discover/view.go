@@ -105,6 +105,9 @@ func (c *Controller) buildAlbumAndIgnoreCards(ctx *ui.Context, snap Snapshot) {
 						c.SaveAlbumLocation()
 					}
 				})
+				components.Button(ctx, "Browse…", components.ButtonOutline).
+					Disabled(snap.ReadOnly || c.DirectoryPicker == nil).
+					OnClick(c.PickAlbumFolder)
 				components.Button(ctx, "Save Folder", components.ButtonSecondary).
 					Disabled(snap.ReadOnly).
 					OnClick(c.SaveAlbumLocation)
@@ -118,6 +121,9 @@ func (c *Controller) buildAlbumAndIgnoreCards(ctx *ui.Context, snap Snapshot) {
 					}).FillWidth().Label("Optional scan subfolder").Placeholder("Leave empty to scan entire drive")
 					c.mu.Unlock()
 				})
+				components.Button(ctx, "Browse Subfolder…", components.ButtonOutline).
+					Disabled(snap.ReadOnly || c.DirectoryPicker == nil).
+					OnClick(c.PickScanSubfolder)
 			})
 		})
 
@@ -176,7 +182,28 @@ func (c *Controller) buildAlbumAndIgnoreCards(ctx *ui.Context, snap Snapshot) {
 				components.Button(ctx, "Add Rule", components.ButtonOutline).
 					Disabled(snap.ReadOnly).
 					OnClick(c.AddCustomIgnore)
+				components.Button(ctx, "Ignore Folder…", components.ButtonOutline).
+					Disabled(snap.ReadOnly || c.IgnorePathPicker == nil).
+					OnClick(func() { c.PickIgnorePaths(true) })
+				components.Button(ctx, "Ignore File…", components.ButtonOutline).
+					Disabled(snap.ReadOnly || c.IgnorePathPicker == nil).
+					OnClick(func() { c.PickIgnorePaths(false) })
 			})
+
+			// Active custom rules (removable)
+			if len(snap.Config.IgnorePatterns) > 0 {
+				ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+					components.Text(ctx, "Active:").FontSize(11).TextColor(t.TextMuted)
+					for _, rule := range snap.Config.IgnorePatterns {
+						rule := rule
+						ctx.Key("rule:" + rule)
+						components.Button(ctx, rule+" ×", components.ButtonSecondary).
+							Disabled(snap.ReadOnly).
+							Label("Remove ignore rule " + rule).
+							OnClick(func() { c.RemoveIgnorePattern(rule) })
+					}
+				})
+			}
 
 			// Protected defaults
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {

@@ -88,8 +88,17 @@ func matchesAny(relPath, lowerBase string, patterns []string) bool {
 			continue
 		}
 		if strings.HasSuffix(p, "/") {
-			target := strings.TrimSuffix(p, "/")
-			if target != "" && lowerBase == target {
+			target := strings.Trim(p, "/")
+			if target == "" {
+				continue
+			}
+			if strings.Contains(target, "/") {
+				if normPath == target || strings.HasPrefix(normPath, target+"/") {
+					return true
+				}
+				continue
+			}
+			if lowerBase == target {
 				return true
 			}
 			continue

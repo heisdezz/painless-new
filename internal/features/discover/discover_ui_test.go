@@ -1,7 +1,9 @@
 package discover
 
 import (
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"painless-new/internal/domain"
@@ -53,5 +55,93 @@ func TestDiscoverViewAndPresets(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("DCIM/dup.png") || !tt.HasText("duplicate") {
 		t.Fatalf("expected staged duplicate row, texts: %q", tt.Texts())
+	}
+}
+
+func TestDiscoverPickersAndRemoveRule(t *testing.T) {
+	drive := t.TempDir()
+	db, err := storage.Open(drive, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	done := make(chan struct{}, 4)
+	ctrl := NewController()
+	ctrl.OnStateChanged = func() {
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	}
+	ctrl.DirectoryPicker = func(title, _ string) (string, error) {
+		if title == "Choose Album Folder" {
+			return filepath.Join(drive, "LibraryAlbums"), nil
+		}
+		return filepath.Join(drive, "DCIM"), nil
+	}
+	ctrl.IgnorePathPicker = func(_ string, _ string, directory bool) ([]string, error) {
+		if directory {
+			return []string{filepath.Join(drive, "DCIM", "raw"), filepath.Join(drive, "..", "outside")}, nil
+		}
+		return []string{filepath.Join(drive, "DCIM", "skip.jpg")}, nil
+	}
+
+	drv := domain.DriveInfo{ID: drive, Name: "PickerDrive", Path: drive, Type: domain.DriveTypeExternal}
+	ctrl.Attach(&drv, db, driveconfig.Defaults())
+	// Drain initial Attach notification.
+	select {
+	case <-done:
+	default:
+	}
+
+	waitChange := func() {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for picker update")
+		}
+	}
+
+	ctrl.PickAlbumFolder()
+	waitChange()
+	if got := ctrl.Snapshot().Config.AlbumLocation; got != "LibraryAlbums" {
+		t.Fatalf("album_location = %q, want LibraryAlbums", got)
+	}
+
+	ctrl.PickScanSubfolder()
+	waitChange()
+	ctrl.mu.RLock()
+	sub := ctrl.scanSubfolder
+	ctrl.mu.RUnlock()
+	if sub != "DCIM" {
+		t.Fatalf("scanSubfolder = %q, want DCIM", sub)
+	}
+
+	ctrl.PickIgnorePaths(true)
+	waitChange()
+	ctrl.PickIgnorePaths(false)
+	waitChange()
+
+	cfg, err := driveconfig.Load(drive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.IgnorePatterns) != 2 || cfg.IgnorePatterns[0] != "DCIM/raw/" || cfg.IgnorePatterns[1] != "DCIM/skip.jpg" {
+		t.Fatalf("unexpected ignore_patterns: %+v", cfg.IgnorePatterns)
+	}
+
+	// Remove a rule via its chip button in the UI.
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		ctrl.View(c, 0)
+	}, 1024, 760)
+	if err := tt.Click("Remove ignore rule DCIM/raw/"); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := driveconfig.Load(drive)
+	if err != nil || len(cfg2.IgnorePatterns) != 1 || cfg2.IgnorePatterns[0] != "DCIM/skip.jpg" {
+		t.Fatalf("expected DCIM/raw/ removed, got %+v (err=%v)", cfg2.IgnorePatterns, err)
 	}
 }

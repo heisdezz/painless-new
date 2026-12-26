@@ -59,5 +59,4 @@ Wired end-to-end into the live **Discover & Staging** screen in Onevra with side
 
 ## Limitations & follow-ups
 
-- Native OS folder picker dialog button for album/scan path is planned alongside platform dialog polish; text input persists and validates in-drive paths today.
 - Delete actions staged from the Media Catalog grid will feed into `discover.Controller`'s staging engine in **Slice 4 (`thumbnails-and-media-catalog`)**.
