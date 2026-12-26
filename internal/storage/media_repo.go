@@ -24,11 +24,33 @@ type Scanner interface {
 // scanMediaItemRow scans a single media item row from a *sql.Row or *sql.Rows.
 // It populates all fields of m including IsFavorite.
 func scanMediaItemRow(m *domain.MediaItem, s Scanner) error {
-	return s.Scan(
+	var dur, album sql.NullInt64
+	var created sql.NullTime
+	var fav int
+	if err := s.Scan(
 		&m.ID, &m.FileHash, &m.OriginalRelativePath, &m.CurrentRelativePath,
-		&m.FileSize, &m.MIMEType, &m.DurationSeconds, &m.MetadataJSON,
-		&m.AlbumID, &m.CreatedAt, &m.IsFavorite,
-	)
+		&m.FileSize, &m.MIMEType, &dur, &m.MetadataJSON,
+		&album, &created, &fav,
+	); err != nil {
+		return err
+	}
+	if dur.Valid {
+		seconds := int(dur.Int64)
+		m.DurationSeconds = &seconds
+	} else {
+		m.DurationSeconds = nil
+	}
+	if album.Valid {
+		albumID := album.Int64
+		m.AlbumID = &albumID
+	} else {
+		m.AlbumID = nil
+	}
+	if created.Valid {
+		m.CreatedAt = created.Time
+	}
+	m.IsFavorite = fav != 0
+	return nil
 }
 
 // MediaRepo provides CRUD and batch operations over media_items.
@@ -112,7 +134,7 @@ func (r *MediaRepo) GetByID(ctx context.Context, id int64) (domain.MediaItem, er
 		SELECT id, file_hash, original_relative_path, current_relative_path,
 			file_size, mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at, is_favorite
 		FROM media_items WHERE id = ?`
-	row := r.db.QueryRowContext(ctx, query)
+	row := r.db.QueryRowContext(ctx, query, id)
 	err := scanMediaItemRow(&m, row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
@@ -133,7 +155,7 @@ func (r *MediaRepo) GetByHash(ctx context.Context, hash string) (domain.MediaIte
 		SELECT id, file_hash, original_relative_path, current_relative_path,
 			file_size, mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at, is_favorite
 		FROM media_items WHERE file_hash = ? LIMIT 1`
-	row := r.db.QueryRowContext(ctx, query)
+	row := r.db.QueryRowContext(ctx, query, hash)
 	err := scanMediaItemRow(&m, row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
