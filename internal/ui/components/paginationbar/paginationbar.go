@@ -171,7 +171,7 @@ func PaginationBar(c *ui.Context, opts Options) ui.Element {
 		Padding(8, 0, 0, 0).
 		AlignItems(ui.Center).
 		Gap(10).
-		BorderTop(1, t.Border).
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
 		Children(func() {
 			components.Text(c, rangeText).
 				FontSize(12).
