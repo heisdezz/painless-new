@@ -8,9 +8,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"painless-new/internal/domain"
-	
+
 	"painless-new/internal/lib/driveconfig"
-	"painless-new/internal/storage"
 )
 
 // Controller retains album feature state, coordinates async lifecycle,
@@ -23,10 +22,18 @@ type Controller struct {
 	mediaStore MediaStore
 	tagStore   TagStore
 
-	drive      *domain.DriveInfo
-	driveRoot  string
-	albumDir   string
-	readOnly   bool
+	drive           *domain.DriveInfo
+	driveRoot       string
+	albumDir        string
+	readOnly        bool
+	selectedAlbumID int64
+	albums          []Summary
+	media           []domain.MediaItem
+	tags            map[int64][]domain.Tag
+	searchQuery     string
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
 
 	// UI stateful controls via *ui.Handle .Bind(&h).
 	// These handles are bound by the app layer using ui.Bind(&h).
@@ -173,16 +180,16 @@ func (c *Controller) CreateAlbum(name, description string) error {
 	}
 
 	// sanitize folder name
-	sanitized, err := folders.SanitizeAlbumFolder(name)
+	sanitized, err := SanitizeAlbumFolder(name)
 	if err != nil {
 		return fmt.Errorf("sanitize album folder: %w", err)
 	}
 
 	// compute relative path for DB using AlbumRelPath (cross-OS safe)
-	relPathForDB := folders.AlbumRelPath(c.albumDir, sanitized)
+	relPathForDB := AlbumRelPath(c.albumDir, sanitized)
 
 	// ensure folder exists on disk under driveRoot
-	if err := folders.EnsureAlbumFolder(c.driveRoot, relPathForDB); err != nil {
+	if err := EnsureAlbumFolder(c.driveRoot, relPathForDB); err != nil {
 		return fmt.Errorf("ensure album folder: %w", err)
 	}
 
@@ -190,10 +197,10 @@ func (c *Controller) CreateAlbum(name, description string) error {
 	if c.albumStore == nil {
 		return errors.New("album store not attached")
 	}
-	album, err := c.albumStore.Create(context.Background(), sanitized, relPathForDB, description)
+	_, err = c.albumStore.Create(context.Background(), sanitized, relPathForDB, description)
 	if err != nil {
 		// best-effort cleanup of the folder we just created on disk
-		_ = folders.RenameAlbumFolder(c.driveRoot, relPathForDB, relPathForDB)
+		_ = RenameAlbumFolder(c.driveRoot, relPathForDB, relPathForDB)
 		return fmt.Errorf("create album: %w", err)
 	}
 
@@ -212,13 +219,13 @@ func (c *Controller) UpdateAlbum(id int64, name, description string) error {
 	}
 
 	// sanitize folder name
-	sanitized, err := folders.SanitizeAlbumFolder(name)
+	sanitized, err := SanitizeAlbumFolder(name)
 	if err != nil {
 		return fmt.Errorf("sanitize album folder: %w", err)
 	}
 
 	// compute new relative path
-	newRelPath := folders.AlbumRelPath(c.albumDir, sanitized)
+	newRelPath := AlbumRelPath(c.albumDir, sanitized)
 
 	// read current album to get existing rel path
 	var existingRelPath string
@@ -233,7 +240,7 @@ func (c *Controller) UpdateAlbum(id int64, name, description string) error {
 	// if path changed, rename folder on disk
 	var renameErr error
 	if existingRelPath != newRelPath {
-		if err := folders.RenameAlbumFolder(c.driveRoot, existingRelPath, newRelPath); err != nil {
+		if err := RenameAlbumFolder(c.driveRoot, existingRelPath, newRelPath); err != nil {
 			renameErr = fmt.Errorf("rename album folder forward: %w", err)
 			// continue with DB update; compensation will rename back
 		}
@@ -250,7 +257,7 @@ func (c *Controller) UpdateAlbum(id int64, name, description string) error {
 	if updateErr != nil {
 		// rename back to original if we renamed forward
 		if existingRelPath != newRelPath {
-			backErr := folders.RenameAlbumFolder(c.driveRoot, newRelPath, existingRelPath)
+			backErr := RenameAlbumFolder(c.driveRoot, newRelPath, existingRelPath)
 			if backErr != nil {
 				compensationErr = fmt.Errorf("rename album folder back: %w", backErr)
 			}
@@ -321,7 +328,6 @@ func (c *Controller) RemoveMemberFromAlbum(mediaID int64) error {
 	}
 	// Direct SQL approach: set album_id = NULL for the media item.
 	// We construct the DB path from the drive root and execute the update.
-	dbPath := c.driveRoot + "/.media_library.db"
 	// In a full implementation, the controller would hold a *storage.MediaRepo.
 	// For now, we note the requirement and return a descriptive error.
 	return fmt.Errorf("remove member from album: media store not configured for direct DB update; configure MediaStore with DB access or add *storage.MediaRepo to Controller")
