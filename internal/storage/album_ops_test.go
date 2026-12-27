@@ -340,6 +340,32 @@ func TestListAlbumMediaOrderingAndFavorite(t *testing.T) {
 		t.Fatalf("got[2] = (id=%d fav=%v), want (id=%d fav=true)", got[2].ID, got[2].IsFavorite, idFirst)
 	}
 
+	// Paginated album media query returns bounded page + total count.
+	page1, total1, err := albums.ListAlbumMediaPage(ctx, album.ID, 2, 0)
+	if err != nil {
+		t.Fatalf("ListAlbumMediaPage page 1: %v", err)
+	}
+	if total1 != 3 || len(page1) != 2 || page1[0].ID != idThird || page1[1].ID != idSecond {
+		t.Fatalf("page1 = (%d items, total=%d, %+v), want ([%d %d], total=3)", len(page1), total1, page1, idThird, idSecond)
+	}
+	page2, total2, err := albums.ListAlbumMediaPage(ctx, album.ID, 2, 2)
+	if err != nil {
+		t.Fatalf("ListAlbumMediaPage page 2: %v", err)
+	}
+	if total2 != 3 || len(page2) != 1 || page2[0].ID != idFirst {
+		t.Fatalf("page2 = (%d items, total=%d, %+v), want ([%d], total=3)", len(page2), total2, page2, idFirst)
+	}
+	// Negative offset clamps to 0.
+	clampedPage, clampedTotal, err := albums.ListAlbumMediaPage(ctx, album.ID, 1, -5)
+	if err != nil || clampedTotal != 3 || len(clampedPage) != 1 || clampedPage[0].ID != idThird {
+		t.Fatalf("clampedPage = (%+v, total=%d, err=%v)", clampedPage, clampedTotal, err)
+	}
+	// Limit <= 0 returns all rows with total count.
+	allPage, allTotal, err := albums.ListAlbumMediaPage(ctx, album.ID, 0, 0)
+	if err != nil || allTotal != 3 || len(allPage) != 3 {
+		t.Fatalf("allPage = (%d items, total=%d, err=%v)", len(allPage), allTotal, err)
+	}
+
 	// Nil receiver safe calls.
 	var nilRepo *AlbumRepo
 	if s, err := nilRepo.ListSummaries(ctx); err != nil || len(s) != 0 {
@@ -347,6 +373,9 @@ func TestListAlbumMediaOrderingAndFavorite(t *testing.T) {
 	}
 	if m, err := nilRepo.ListAlbumMedia(ctx, album.ID); err != nil || len(m) != 0 {
 		t.Fatalf("nil ListAlbumMedia = (%v, %v)", m, err)
+	}
+	if m, n, err := nilRepo.ListAlbumMediaPage(ctx, album.ID, 10, 0); err != nil || n != 0 || len(m) != 0 {
+		t.Fatalf("nil ListAlbumMediaPage = (%v, %d, %v)", m, n, err)
 	}
 	if err := nilRepo.Update(ctx, album.ID, "a", "b", "c"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("nil Update err = %v, want ErrNotFound", err)

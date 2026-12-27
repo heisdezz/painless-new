@@ -195,17 +195,38 @@ func (r *AlbumRepo) Merge(ctx context.Context, sourceID, targetID int64) error {
 // ListAlbumMedia returns all media items belonging to albumID ordered newest
 // first, reusing scanMediaItemRow so IsFavorite and nullable columns are populated.
 func (r *AlbumRepo) ListAlbumMedia(ctx context.Context, albumID int64) ([]domain.MediaItem, error) {
+	items, _, err := r.ListAlbumMediaPage(ctx, albumID, 0, 0)
+	return items, err
+}
+
+// ListAlbumMediaPage returns a bounded slice of media items belonging to albumID
+// ordered newest first, along with the total member count. When limit <= 0, all
+// matching rows are returned for compatibility with existing callers.
+func (r *AlbumRepo) ListAlbumMediaPage(ctx context.Context, albumID int64, limit, offset int) ([]domain.MediaItem, int64, error) {
 	if r == nil || r.db == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `
+
+	var total int64
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_items WHERE album_id = ?`, albumID).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count album %d media: %w", albumID, err)
+	}
+
+	query := `
 		SELECT id, file_hash, original_relative_path, current_relative_path,
 			file_size, mime_type, duration_seconds, COALESCE(metadata_json,''), album_id, created_at, is_favorite
 		FROM media_items
 		WHERE album_id = ?
-		ORDER BY created_at DESC, id DESC`, albumID)
+		ORDER BY created_at DESC, id DESC`
+	args := []any{albumID}
+	if limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, max(0, offset))
+	}
+
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list album %d media: %w", albumID, err)
+		return nil, 0, fmt.Errorf("list album %d media: %w", albumID, err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -213,12 +234,12 @@ func (r *AlbumRepo) ListAlbumMedia(ctx context.Context, albumID int64) ([]domain
 	for rows.Next() {
 		var media domain.MediaItem
 		if err := scanMediaItemRow(&media, rows); err != nil {
-			return nil, fmt.Errorf("scan album %d media: %w", albumID, err)
+			return nil, 0, fmt.Errorf("scan album %d media: %w", albumID, err)
 		}
 		items = append(items, media)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate album %d media: %w", albumID, err)
+		return nil, 0, fmt.Errorf("iterate album %d media: %w", albumID, err)
 	}
-	return items, nil
+	return items, total, nil
 }
