@@ -5,7 +5,7 @@
 - **Scope:** Vertical Slice (Logic + Onevra UI)
 - **Tracker:** [Implementation Status](../implementation/status.md)
 - **Flows:** [Browse & Organize](../flows/browse-and-organize.md)
-- **Components:** [Custom UI Components](../components/README.md) (new [`MediaCard`](../components/mediacard.md); reuses [`EmptyState`](../components/README.md) and Onevra `GridView`, `TextBox`, `Tabs` / `TabsSegmented`, `Select`, `ToggleButton`, `FloatingButtonGroup`, `Skeleton`)
+- **Components:** [Custom UI Components](../components/README.md) (new [`MediaCard`](../components/mediacard.md), [`PaginationBar`](../components/paginationbar.md); reuses [`EmptyState`](../components/README.md) and Onevra `GridView`, `TextBox`, `Tabs` / `TabsSegmented`, `Select`, `ToggleButton`, `FloatingButtonGroup`, `Skeleton`)
 
 ## Overview
 
@@ -39,21 +39,23 @@ Adds the portable SQLite catalog query and favorites schema, an async thumbnail 
 Note: the thumbnail pipeline files (`thumb_service.go`, `thumb_cache.go`, `throttler.go`, `process_unix.go`, `process_other.go`) have zero `mygo/ui` imports.
 
 ### State & Controller (`7ad2013`, `44a66cd`)
-- `internal/features/catalog/controller.go` — `Controller` managing `Attach`/`CancelAndWait`/`Refresh`, generation-guarded async `Reload()`, deferred `syncSelection()`, `checkFilterChange()`, `requestThumb` (honoring `load_thumbs`), `ToggleFavoriteSelected()`, and `ClearSelection()`.
+- `internal/features/catalog/controller.go` — `Controller` managing `Attach`/`CancelAndWait`/`Refresh`, generation-guarded async `Reload()` with bounded pagination (`60` default, shrink-clamping to last valid page), `SetPage`/`NextPage`/`PrevPage`/`SetPageSize`, deferred `syncSelection()` (including scroll-to-top), `checkFilterChange()` (resetting to page `1` on filter/sort/tag/page-size change), `requestThumb` (honoring `load_thumbs`), `ToggleFavoriteSelected()`, and `ClearSelection()`.
 - `internal/app/events.go` — adds `EventCatalogChanged`.
 - `internal/app/app.go` — adds `catalog.Controller` field, `Catalog()` accessor, callbacks (`OnNotify`, `OnStateChanged`, `OnOpen` → `ScreenViewer`, `OnDiscover` → `ScreenDiscover`), `Close()` `CancelAndWait`, `SelectDrive` `OnClose` + `Attach`, `DisconnectDrive` and unmount detach, `discover.OnMediaChanged` → `catalog.Refresh()`, and `ScreenCatalog` routing in `buildContent`.
 - `internal/app/app_test.go` — adds `TestAppCatalogNavigationAndLifecycle`.
 
 ### UI (Onevra / MyGo) (`4c98475`, `7ad2013`)
 - `internal/ui/components/mediacard/mediacard.go` / `mediacard_test.go` — reusable presentational tile ([`MediaCard`](../components/mediacard.md)).
-- `internal/features/catalog/view.go` — filter bar (`TextBox` search, `TabsSegmented` All/Images/Videos/Favorites, tag `Select`, sort `Select` initialized from `driveconfig.DefaultSort`/`DefaultSortOrder`, `ToggleButton` asc/desc), virtualized `GridView` with `ui.Selection[any]` (`int64` IDs), loading skeleton grid, error + Retry, distinct empty-library (`Go to Discover` / `Refresh`) vs no-match (`Clear Filters`) `EmptyState`s, and bottom-center floating `FloatingButtonGroup` selection overlay.
-- `internal/features/catalog/catalog_test.go` — controller and `ui.NewTester` tests for catalog rendering, filtering, selection, and read-only handling.
+- `internal/ui/components/paginationbar/paginationbar.go` / `paginationbar_test.go` — pure pagination math helpers and footer navigation bar ([`PaginationBar`](../components/paginationbar.md)).
+- `internal/features/catalog/view.go` — filter bar (`TextBox` search, `TabsSegmented` All/Images/Videos/Favorites, tag `Select`, sort `Select` initialized from `driveconfig.DefaultSort`/`DefaultSortOrder`, `ToggleButton` asc/desc), virtualized `GridView` with `ui.Selection[any]` (`int64` IDs), loading skeleton grid, error + Retry, distinct empty-library (`Go to Discover` / `Refresh`) vs no-match (`Clear Filters`) `EmptyState`s, bottom-center floating `FloatingButtonGroup` selection overlay contained inside the grid box above the pagination bar, and [`PaginationBar`](../components/paginationbar.md) when `Total > 0`.
+- `internal/features/catalog/catalog_test.go` — controller and `ui.NewTester` tests for catalog rendering, filtering, pagination, selection, and read-only handling.
 
 ## Behavior & contracts
 
 - **SQLite schema (v4):** `media_items.is_favorite` (`INTEGER NOT NULL DEFAULT 0`) indexed by `idx_media_favorite`.
 - **Search contract:** Trimmed queries with `>=3` UTF-8 runes run FTS5 phrase-quoted queries (`"` stripped from input); `1..2` rune queries run `LIKE ... ESCAPE '\'` over `current_relative_path` and `metadata_json` with `\`, `%`, and `_` escaped via `escapeLike`.
 - **Sort contract:** Allowlisted keys `date` (`created_at`), `added` (`id`), `name` (`current_relative_path COLLATE NOCASE`), and `size` (`file_size`), defaulting unknown values to `created_at`, with `id` tiebreak in the same direction.
+- **Pagination contract:** Queries always pass bounded `LIMIT` and `OFFSET` via [`PaginationBar`](../components/paginationbar.md) (`60` default, selectable `60 / 120 / 240`). Changing search, kind tab, tag, sort, sort direction, or page size resets to page `1` and scrolls the grid to the top. If a reload shrinks total pages below the current page (for example, unfavoriting the last item on the final Favorites page), `Reload()` clamps back to the last valid page and re-queries once. Selection and favorite actions operate only on IDs present on the current page, and the floating selection overlay renders inside the grid container so it never overlaps the pagination footer.
 - **Thumbnail format contract:** Disk cache always writes `<drive>/.media_thumbnails/<prefix>/<key>.webp` for on-drive compatibility. When `ffmpeg` is unavailable or fails for an image, pure-Go JPEG fallback bytes are stored under that same `.webp` filename; readers must content-sniff bytes on decode (e.g., `ui.DecodeImage`) rather than trusting the extension.
 - **Read-only drives:** Browsing, search, filtering, and in-memory thumbnail generation remain enabled; the selection bar disables **Favorite / Unfavorite** and `ToggleFavoriteSelected()` rejects writes with a warning toast.
 - **Missing ffmpeg:** Image thumbnails fall back to pure-Go decoding; video thumbnails return `ErrNoFFmpeg`, render a typed Lucide placeholder, and emit a single non-blocking warning toast per attach.

@@ -15,6 +15,7 @@ import (
 	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/storage"
 	"painless-new/internal/ui/components/mediacard"
+	"painless-new/internal/ui/components/paginationbar"
 )
 
 const (
@@ -47,27 +48,32 @@ type Controller struct {
 	wg       sync.WaitGroup
 
 	// Data snapshot fields (guarded by mu)
-	items        []domain.MediaItem
-	total        int64
-	totalAll     int64
-	tags         []domain.Tag
-	loading      bool
-	loadErr      string
-	thumbImages  map[int64]ui.ImageSource
-	thumbState   map[int64]mediacard.ThumbState
-	videoWarned  bool
-	prunePending bool
+	items            []domain.MediaItem
+	total            int64
+	totalAll         int64
+	page             int
+	pageSize         int
+	tags             []domain.Tag
+	loading          bool
+	loadErr          string
+	thumbImages      map[int64]ui.ImageSource
+	thumbState       map[int64]mediacard.ThumbState
+	videoWarned      bool
+	prunePending     bool
+	scrollTopPending bool
 
 	// Retained widget/filter state (UI thread owns control mutations; never copy gridState after first use)
-	gridState  components.GridState
-	selection  ui.Selection[any]
-	cursor     int
-	search     string
-	kindTab    int
-	tagChoice  string
-	sortChoice string
-	asc        bool
-	appliedSig string
+	gridState       components.GridState
+	selection       ui.Selection[any]
+	cursor          int
+	search          string
+	kindTab         int
+	tagChoice       string
+	sortChoice      string
+	asc             bool
+	appliedSig      string
+	pageSizeChoice  int
+	appliedPageSize int
 
 	// Callbacks wired by internal/app
 	OnNotify       func(text, toastType string)
@@ -86,6 +92,9 @@ type Snapshot struct {
 	Tags        []domain.Tag
 	Total       int64
 	TotalAll    int64
+	Page        int
+	PageSize    int
+	TotalPages  int
 	Loading     bool
 	LoadErr     string
 	SelectedIDs []int64
@@ -96,12 +105,16 @@ type Snapshot struct {
 // grid selection wired to item IDs.
 func NewController() *Controller {
 	c := &Controller{
-		config:      driveconfig.Defaults(),
-		thumbImages: make(map[int64]ui.ImageSource),
-		thumbState:  make(map[int64]mediacard.ThumbState),
-		cursor:      -1,
-		tagChoice:   allTagsChoice,
-		sortChoice:  "Date",
+		config:          driveconfig.Defaults(),
+		page:            1,
+		pageSize:        paginationbar.DefaultPageSize,
+		thumbImages:     make(map[int64]ui.ImageSource),
+		thumbState:      make(map[int64]mediacard.ThumbState),
+		cursor:          -1,
+		tagChoice:       allTagsChoice,
+		sortChoice:      "Date",
+		pageSizeChoice:  paginationbar.DefaultPageSize,
+		appliedPageSize: paginationbar.DefaultPageSize,
 	}
 	c.gridState.Selected = &c.cursor
 	c.gridState.Selection = &c.selection
@@ -149,6 +162,8 @@ func (c *Controller) Attach(drive *domain.DriveInfo, db *storage.DB, cfg driveco
 	c.items = nil
 	c.total = 0
 	c.totalAll = 0
+	c.page = 1
+	c.pageSize = paginationbar.DefaultPageSize
 	c.tags = nil
 	c.loading = false
 	c.loadErr = ""
@@ -156,6 +171,7 @@ func (c *Controller) Attach(drive *domain.DriveInfo, db *storage.DB, cfg driveco
 	clear(c.thumbState)
 	c.videoWarned = false
 	c.prunePending = false
+	c.scrollTopPending = false
 
 	c.selection.Clear()
 	c.cursor = -1
@@ -164,6 +180,8 @@ func (c *Controller) Attach(drive *domain.DriveInfo, db *storage.DB, cfg driveco
 	c.tagChoice = allTagsChoice
 	c.sortChoice = sortChoiceFromConfig(cfg.DefaultSort)
 	c.asc = strings.EqualFold(cfg.DefaultSortOrder, "asc")
+	c.pageSizeChoice = paginationbar.DefaultPageSize
+	c.appliedPageSize = paginationbar.DefaultPageSize
 	_, sig := c.filterQueryLocked()
 	c.appliedSig = sig
 
@@ -226,6 +244,12 @@ func (c *Controller) Snapshot() Snapshot {
 		cp := *c.drive
 		drv = &cp
 	}
+	pageSize := c.pageSize
+	if pageSize <= 0 {
+		pageSize = paginationbar.DefaultPageSize
+	}
+	totalPages := paginationbar.TotalPages(c.total, pageSize)
+	page := paginationbar.ClampPage(c.page, c.total, pageSize)
 	return Snapshot{
 		Drive:       drv,
 		ReadOnly:    c.isReadOnlyLocked(),
@@ -234,6 +258,9 @@ func (c *Controller) Snapshot() Snapshot {
 		Tags:        slices.Clone(c.tags),
 		Total:       c.total,
 		TotalAll:    c.totalAll,
+		Page:        page,
+		PageSize:    pageSize,
+		TotalPages:  totalPages,
 		Loading:     c.loading,
 		LoadErr:     c.loadErr,
 		SelectedIDs: c.selectedIDsForItemsLocked(),
@@ -252,6 +279,7 @@ func (c *Controller) Reload() {
 	mediaRepo := c.mediaRepo
 	tagRepo := c.tagRepo
 	query, sig := c.filterQueryLocked()
+	page := max(1, c.page)
 	c.gen++
 	gen := c.gen
 	c.loading = true
@@ -267,6 +295,14 @@ func (c *Controller) Reload() {
 		defer cancel()
 
 		items, total, err := mediaRepo.CatalogList(ctx, query)
+		if err == nil {
+			totalPages := paginationbar.TotalPages(total, query.Limit)
+			if page > totalPages {
+				page = totalPages
+				query.Offset = paginationbar.Offset(page, query.Limit)
+				items, total, err = mediaRepo.CatalogList(ctx, query)
+			}
+		}
 		var totalAll int64
 		if err == nil {
 			totalAll, err = mediaRepo.Count(ctx)
@@ -291,6 +327,7 @@ func (c *Controller) Reload() {
 		c.items = items
 		c.total = total
 		c.totalAll = totalAll
+		c.page = page
 		c.tags = tags
 		c.loadErr = ""
 		// Defer mutation of ui.Selection/cursor to the UI thread in syncSelection()
@@ -308,6 +345,63 @@ func (c *Controller) ClearFilters() {
 	c.search = ""
 	c.kindTab = kindTabAll
 	c.tagChoice = allTagsChoice
+	c.page = 1
+	c.scrollTopPending = true
+	c.mu.Unlock()
+	c.Reload()
+}
+
+// SetPage navigates to the given 1-based page clamped to the current total and page size.
+func (c *Controller) SetPage(page int) {
+	c.mu.Lock()
+	pageSize := c.pageSize
+	if pageSize <= 0 {
+		pageSize = paginationbar.DefaultPageSize
+	}
+	target := paginationbar.ClampPage(page, c.total, pageSize)
+	if target == c.page {
+		c.mu.Unlock()
+		return
+	}
+	c.page = target
+	c.scrollTopPending = true
+	c.prunePending = true
+	c.mu.Unlock()
+	c.Reload()
+}
+
+// NextPage advances to the next catalog page if one exists.
+func (c *Controller) NextPage() {
+	c.mu.RLock()
+	next := c.page + 1
+	c.mu.RUnlock()
+	c.SetPage(next)
+}
+
+// PrevPage moves back to the previous catalog page if one exists.
+func (c *Controller) PrevPage() {
+	c.mu.RLock()
+	prev := c.page - 1
+	c.mu.RUnlock()
+	c.SetPage(prev)
+}
+
+// SetPageSize updates the catalog page size, resets to page 1, and reloads.
+func (c *Controller) SetPageSize(size int) {
+	if size <= 0 {
+		return
+	}
+	c.mu.Lock()
+	if size == c.pageSize && size == c.pageSizeChoice && size == c.appliedPageSize {
+		c.mu.Unlock()
+		return
+	}
+	c.pageSize = size
+	c.pageSizeChoice = size
+	c.appliedPageSize = size
+	c.page = 1
+	c.scrollTopPending = true
+	c.prunePending = true
 	c.mu.Unlock()
 	c.Reload()
 }
@@ -379,11 +473,16 @@ func (c *Controller) ToggleFavoriteSelected() {
 	}()
 }
 
-// syncSelection applies deferred selection pruning and cursor clamping on the UI thread.
+// syncSelection applies deferred selection pruning, cursor clamping, and scroll-to-top on the UI thread.
 func (c *Controller) syncSelection() {
 	c.mu.Lock()
+	scrollTop := c.scrollTopPending
+	c.scrollTopPending = false
 	if !c.prunePending {
 		c.mu.Unlock()
+		if scrollTop {
+			c.gridState.ScrollTo(0, ui.Start)
+		}
 		return
 	}
 	present := make(map[int64]struct{}, len(c.items))
@@ -413,16 +512,28 @@ func (c *Controller) syncSelection() {
 	} else if c.cursor >= itemCount {
 		c.cursor = itemCount - 1
 	}
+	if scrollTop {
+		c.gridState.ScrollTo(0, ui.Start)
+	}
 }
 
 func (c *Controller) checkFilterChange() {
-	c.mu.RLock()
+	c.mu.Lock()
 	_, sig := c.filterQueryLocked()
-	changed := sig != c.appliedSig
-	c.mu.RUnlock()
-	if changed {
-		c.Reload()
+	filterChanged := sig != c.appliedSig
+	sizeChanged := c.pageSizeChoice > 0 && c.pageSizeChoice != c.appliedPageSize
+	if !filterChanged && !sizeChanged {
+		c.mu.Unlock()
+		return
 	}
+	if sizeChanged {
+		c.pageSize = c.pageSizeChoice
+		c.appliedPageSize = c.pageSizeChoice
+	}
+	c.page = 1
+	c.scrollTopPending = true
+	c.mu.Unlock()
+	c.Reload()
 }
 
 func (c *Controller) thumbFor(item domain.MediaItem) (ui.ImageSource, mediacard.ThumbState) {
@@ -570,12 +681,19 @@ func (c *Controller) filterQueryLocked() (storage.CatalogQuery, string) {
 	}
 
 	sortKey := sortKeyFromChoice(c.sortChoice)
+	page := max(1, c.page)
+	pageSize := c.pageSize
+	if pageSize <= 0 {
+		pageSize = paginationbar.DefaultPageSize
+	}
 	query := storage.CatalogQuery{
 		Search: search,
 		Filter: filter,
 		TagID:  tagID,
 		Sort:   sortKey,
 		Asc:    c.asc,
+		Limit:  pageSize,
+		Offset: paginationbar.Offset(page, pageSize),
 	}
 	sig := fmt.Sprintf("%q|%d|%s|%s|%t", search, filter, tagKey, sortKey, c.asc)
 	return query, sig

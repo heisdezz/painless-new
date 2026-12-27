@@ -9,6 +9,7 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 	"painless-new/internal/ui/components/emptystate"
 	"painless-new/internal/ui/components/mediacard"
+	"painless-new/internal/ui/components/paginationbar"
 )
 
 // View renders the catalog grid, filter bar, empty/error states, and floating
@@ -36,12 +37,24 @@ func (c *Controller) View(ctx *ui.Context, topInset float32) {
 
 			ui.Box(ctx).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 				c.buildBody(ctx, snap)
+				if len(snap.SelectedIDs) > 0 {
+					c.buildSelectionBar(ctx, snap)
+				}
 			})
-		})
 
-		if len(snap.SelectedIDs) > 0 {
-			c.buildSelectionBar(ctx, snap)
-		}
+			if snap.Total > 0 {
+				ctx.Key("catalog-pagination-bar")
+				paginationbar.PaginationBar(ctx, paginationbar.Options{
+					Page:           snap.Page,
+					PageSize:       snap.PageSize,
+					PageSizeChoice: &c.pageSizeChoice,
+					Total:          snap.Total,
+					Disabled:       snap.Loading,
+					OnPage:         c.SetPage,
+				})
+				c.checkFilterChange()
+			}
+		})
 	})
 }
 

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -374,4 +375,150 @@ func TestCatalogSortDefaultsFromDriveConfig(t *testing.T) {
 	if gotSort != "Name" || !gotAsc {
 		t.Fatalf("got sortChoice=%q asc=%t, want Name / true", gotSort, gotAsc)
 	}
+}
+
+func TestCatalogPagination(t *testing.T) {
+	drive := t.TempDir()
+	db, err := storage.Open(drive, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	const totalItems = 130
+	batch := make([]domain.MediaItem, totalItems)
+	for i := range totalItems {
+		rel := fmt.Sprintf("photos/item-%03d.jpg", i+1)
+		batch[i] = domain.MediaItem{
+			FileHash:             fmt.Sprintf("hash-page-%03d", i+1),
+			OriginalRelativePath: rel,
+			CurrentRelativePath:  rel,
+			FileSize:             int64(1000 + i),
+			MIMEType:             "image/jpeg",
+		}
+	}
+
+	ctx := context.Background()
+	repo := storage.NewMediaRepo(db)
+	inserted, err := repo.InsertBatch(ctx, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	favIDs := make([]int64, 61)
+	for i := range favIDs {
+		favIDs[i] = inserted[i].ID
+	}
+	if err := repo.SetFavoriteBatch(ctx, favIDs, true); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := driveconfig.Defaults()
+	cfg.LoadThumbs = false
+	ctrl := NewController()
+	defer ctrl.CancelAndWait()
+
+	drv := domain.DriveInfo{ID: drive, Name: "PageDrive", Path: drive, Type: domain.DriveTypeExternal}
+	ctrl.Attach(&drv, db, cfg)
+
+	waitFor(t, "initial paged load", func() bool {
+		snap := ctrl.Snapshot()
+		return !snap.Loading && snap.Total == totalItems && len(snap.Items) == 60
+	})
+
+	snap := ctrl.Snapshot()
+	if snap.Page != 1 || snap.PageSize != 60 || snap.TotalPages != 3 {
+		t.Fatalf("initial snapshot = page:%d size:%d pages:%d, want 1/60/3", snap.Page, snap.PageSize, snap.TotalPages)
+	}
+	page1IDs := make(map[int64]struct{}, len(snap.Items))
+	for _, item := range snap.Items {
+		page1IDs[item.ID] = struct{}{}
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		ctrl.View(c, 0)
+	}, 922, 700)
+
+	if !tt.HasText("1–60 of 130") || !tt.HasText("Page 1 of 3") {
+		t.Fatalf("missing initial pagination labels, texts: %q", tt.Texts())
+	}
+
+	// Next page loads 60 distinct items.
+	if err := tt.Click("Next page"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "page 2 load", func() bool {
+		s := ctrl.Snapshot()
+		return !s.Loading && s.Page == 2 && len(s.Items) == 60
+	})
+	tt.Frame()
+	if !tt.HasText("61–120 of 130") || !tt.HasText("Page 2 of 3") {
+		t.Fatalf("missing page 2 pagination labels, texts: %q", tt.Texts())
+	}
+	for _, item := range ctrl.Snapshot().Items {
+		if _, dup := page1IDs[item.ID]; dup {
+			t.Fatalf("item ID %d appeared on both page 1 and page 2", item.ID)
+		}
+	}
+
+	// Last page loads the remaining 10 items.
+	if err := tt.Click("Last page"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "page 3 load", func() bool {
+		s := ctrl.Snapshot()
+		return !s.Loading && s.Page == 3 && len(s.Items) == 10
+	})
+	tt.Frame()
+	if !tt.HasText("121–130 of 130") || !tt.HasText("Page 3 of 3") {
+		t.Fatalf("missing page 3 pagination labels, texts: %q", tt.Texts())
+	}
+
+	// Changing page size resets to page 1.
+	ctrl.SetPageSize(120)
+	waitFor(t, "page size 120 reload", func() bool {
+		s := ctrl.Snapshot()
+		return !s.Loading && s.Page == 1 && s.PageSize == 120 && len(s.Items) == 120 && s.TotalPages == 2
+	})
+	tt.Frame()
+	if !tt.HasText("1–120 of 130") {
+		t.Fatalf("expected '1–120 of 130' after SetPageSize(120), texts: %q", tt.Texts())
+	}
+
+	ctrl.SetPageSize(60)
+	waitFor(t, "page size 60 reload", func() bool {
+		s := ctrl.Snapshot()
+		return !s.Loading && s.Page == 1 && s.PageSize == 60 && len(s.Items) == 60
+	})
+
+	// Navigating to page 2 then switching to Favorites resets to page 1.
+	ctrl.SetPage(2)
+	waitFor(t, "back to page 2", func() bool {
+		s := ctrl.Snapshot()
+		return !s.Loading && s.Page == 2 && len(s.Items) == 60
+	})
+	tt.Frame()
+	if err := tt.Click("Favorites"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	waitFor(t, "favorites page 1 reload", func() bool {
+		s := ctrl.Snapshot()
+		return !s.Loading && s.Page == 1 && s.Total == 61 && len(s.Items) == 60
+	})
+
+	// Unfavoriting the sole item on Favorites page 2 clamps back to page 1.
+	ctrl.SetPage(2)
+	waitFor(t, "favorites page 2 load", func() bool {
+		s := ctrl.Snapshot()
+		return !s.Loading && s.Page == 2 && len(s.Items) == 1
+	})
+	lastFavID := ctrl.Snapshot().Items[0].ID
+	ctrl.selection.Add(lastFavID)
+	ctrl.ToggleFavoriteSelected()
+	waitFor(t, "clamp after unfavoriting last item on page 2", func() bool {
+		s := ctrl.Snapshot()
+		return !s.Loading && s.Page == 1 && s.Total == 60 && len(s.Items) == 60
+	})
 }
