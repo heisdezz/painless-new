@@ -4,101 +4,143 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/components"
 	"painless-new/internal/domain"
-
 	"painless-new/internal/lib/driveconfig"
+	"painless-new/internal/storage"
 )
 
-// Controller retains album feature state, coordinates async lifecycle,
-// folder renames, and UI state. Read-only guards prevent disk/DB writes
-// when drive is nil or read-only.
-type Controller struct {
-	mu sync.RWMutex
+const (
+	queryTimeout    = 15 * time.Second
+	readOnlyWarning = "Drive is read-only — album changes are disabled"
+)
 
+// Controller retains album gallery and detail state, coordinates generation-guarded
+// async refreshes and folder renames with rollback, and enforces read-only guards
+// before any disk or database mutation.
+type Controller struct {
+	mu     sync.RWMutex
+	gen    uint64
+	wg     sync.WaitGroup
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	drive      *domain.DriveInfo
 	albumStore AlbumStore
 	mediaStore MediaStore
 	tagStore   TagStore
+	cfg        driveconfig.Settings
 
-	drive           *domain.DriveInfo
-	driveRoot       string
-	albumDir        string
-	readOnly        bool
+	// Data snapshot fields (guarded by mu).
+	summaries       []Summary
 	selectedAlbumID int64
-	albums          []Summary
+	selectedAlbum   *domain.Album
 	media           []domain.MediaItem
 	tags            map[int64][]domain.Tag
-	searchQuery     string
-	ctx             context.Context
-	cancel          context.CancelFunc
-	wg              sync.WaitGroup
+	loading         bool
+	loadErr         string
 
-	// UI stateful controls via *ui.Handle .Bind(&h).
-	// These handles are bound by the app layer using ui.Bind(&h).
-	selectedAlbumIDHandle ui.Handle
-	albumsHandle          ui.Handle
-	searchQueryHandle     ui.Handle
-	mediaHandle           ui.Handle
-	tagsHandle            ui.Handle
-	dialogsHandle         ui.Handle
+	// Retained UI state (owned by UI thread; view builders bind directly).
+	search          string
+	memberTags      map[int64][]string
+	moveTargets     map[int64]int64
+	createOpen      bool
+	createName      string
+	createDesc      string
+	renameOpen      bool
+	renameName      string
+	renameDesc      string
+	mergeOpen       bool
+	mergeTargetID   int64
+	deleteOpen      bool
+	deleteConfirmed bool
+
+	// Callbacks wired by internal/app.
+	OnNotify       func(text, toastType string)
+	OnStateChanged func()
+	OnMediaChanged func()
+	OnOpenItem     func(item domain.MediaItem)
 }
 
-// Attach binds stores, drive, and resets state; then kicks RefreshSync.
-func (c *Controller) Attach(albumStore AlbumStore, mediaStore MediaStore, tagStore TagStore, drive *domain.DriveInfo) {
+// Snapshot is an immutable copy of album controller state for rendering and tests.
+type Snapshot struct {
+	Drive         *domain.DriveInfo
+	ReadOnly      bool
+	Summaries     []Summary
+	SelectedAlbum *domain.Album
+	Media         []domain.MediaItem
+	Tags          map[int64][]domain.Tag
+	Loading       bool
+	LoadErr       string
+	Search        string
+}
+
+// NewController constructs an idle album controller with default configuration.
+func NewController() *Controller {
+	return &Controller{
+		cfg:         driveconfig.Defaults(),
+		tags:        make(map[int64][]domain.Tag),
+		memberTags:  make(map[int64][]string),
+		moveTargets: make(map[int64]int64),
+	}
+}
+
+// Attach cancels and joins prior background work, binds drive/store dependencies
+// and settings, resets state, and triggers an async refresh when albumStore is set.
+func (c *Controller) Attach(drive *domain.DriveInfo, albumStore AlbumStore, mediaStore MediaStore, tagStore TagStore, cfg driveconfig.Settings) {
 	c.CancelAndWait()
 
 	c.mu.Lock()
+	if drive != nil {
+		cp := *drive
+		c.drive = &cp
+	} else {
+		c.drive = nil
+	}
 	c.albumStore = albumStore
 	c.mediaStore = mediaStore
 	c.tagStore = tagStore
-	c.drive = drive
+	c.cfg = cfg
 
-	if drive != nil {
-		c.driveRoot = drive.Path
-		c.readOnly = drive.ReadOnly
-	} else {
-		c.driveRoot = ""
-		c.readOnly = true
-	}
-
-	// compute albumDir from drive root using driveconfig.Settings
-	if c.drive != nil {
-		settings := driveconfig.Settings{
-			AlbumLocation: "albums",
-		}
-		c.albumDir = settings.AlbumDir(c.driveRoot)
-	} else {
-		c.albumDir = ""
-	}
-
-	// UI handles are bound by the app layer via ui.Bind(&h).
-	// They are initialized here as nil handles; the app should call
-	// ui.Bind(&c.selectedAlbumIDHandle, &c.selectedAlbumID etc. after Attach.
-	c.selectedAlbumIDHandle = ui.Handle{}
-	c.albumsHandle = ui.Handle{}
-	c.searchQueryHandle = ui.Handle{}
-	c.mediaHandle = ui.Handle{}
-	c.tagsHandle = ui.Handle{}
-	c.dialogsHandle = ui.Handle{}
-
+	c.summaries = nil
 	c.selectedAlbumID = 0
-	c.albums = nil
+	c.selectedAlbum = nil
 	c.media = nil
-	c.tags = nil
-	c.searchQuery = ""
+	c.tags = make(map[int64][]domain.Tag)
+	c.loading = false
+	c.loadErr = ""
 
-	// refresh state from stores synchronously
-	c.RefreshSync(c.ctx)
+	c.search = ""
+	c.memberTags = make(map[int64][]string)
+	c.moveTargets = make(map[int64]int64)
+	c.closeDialogsLocked()
 
+	c.ctx, c.cancel = context.WithCancel(context.Background())
+	c.gen++
+	hasStore := albumStore != nil
 	c.mu.Unlock()
+
+	if hasStore {
+		c.Refresh()
+		return
+	}
+	c.emitChange()
 }
 
-// CancelAndWait cancels any running async ops and waits for exit.
+// CancelAndWait invalidates in-flight refreshes, cancels the controller context,
+// and waits for all controller-owned goroutines to finish.
 func (c *Controller) CancelAndWait() {
 	c.mu.Lock()
+	c.gen++
 	cancel := c.cancel
+	c.ctx = nil
+	c.cancel = nil
 	c.mu.Unlock()
 
 	if cancel != nil {
@@ -107,297 +149,815 @@ func (c *Controller) CancelAndWait() {
 	c.wg.Wait()
 }
 
-// RefreshAsync refreshes controller state from stores asynchronously.
-func (c *Controller) RefreshAsync(ctx context.Context) {
-	c.mu.RLock()
-	repo := c.albumStore
-	c.mu.RUnlock()
-
-	if repo == nil {
-		return
-	}
-	summaries, err := repo.ListSummaries(ctx)
-	if err != nil {
-		fmt.Printf("album refresh list summaries: %v\n", err)
-		return
-	}
-	c.mu.Lock()
-	c.albums = summaries
-	c.mu.Unlock()
-}
-
-// RefreshSync syncs controller state from stores synchronously.
-func (c *Controller) RefreshSync(ctx context.Context) {
-	c.mu.Lock()
-	repo := c.albumStore
-	c.mu.Unlock()
-
-	if repo == nil {
-		return
-	}
-	summaries, err := repo.ListSummaries(ctx)
-	if err != nil {
-		fmt.Printf("album refresh list summaries: %v\n", err)
-		return
-	}
-	c.mu.Lock()
-	c.albums = summaries
-	c.mu.Unlock()
-}
-
-// OpenAlbum opens the given album ID, updating media state.
-func (c *Controller) OpenAlbum(id int64) {
-	c.mu.Lock()
-	if c.albumStore != nil {
-		album, err := c.albumStore.Get(context.Background(), id)
-		if err == nil {
-			// fetch media items for this album
-			media, err := c.albumStore.ListAlbumMedia(context.Background(), id)
-			if err == nil {
-				c.media = media
-			}
-			c.selectedAlbumID = album.ID
-		}
-	}
-	c.mu.Unlock()
-}
-
-// BackToGallery clears the selection and resets media state.
-func (c *Controller) BackToGallery() {
-	c.mu.Lock()
-	c.selectedAlbumID = 0
-	c.media = nil
-	c.mu.Unlock()
-}
-
-// CreateAlbum sanitizes the folder name, ensures the folder exists on disk,
-// creates the album in the DB, and refreshes state.
-// Returns an error immediately if the drive is nil or read-only (SC-006).
-func (c *Controller) CreateAlbum(name, description string) error {
-	// read-only guard: reject writes when drive is nil or read-only
-	if c.ReadOnly() {
-		return errors.New("cannot create album: drive is nil or read-only")
-	}
-
-	// sanitize folder name
-	sanitized, err := SanitizeAlbumFolder(name)
-	if err != nil {
-		return fmt.Errorf("sanitize album folder: %w", err)
-	}
-
-	// compute relative path for DB using AlbumRelPath (cross-OS safe)
-	relPathForDB := AlbumRelPath(c.albumDir, sanitized)
-
-	// ensure folder exists on disk under driveRoot
-	if err := EnsureAlbumFolder(c.driveRoot, relPathForDB); err != nil {
-		return fmt.Errorf("ensure album folder: %w", err)
-	}
-
-	// create in store
-	if c.albumStore == nil {
-		return errors.New("album store not attached")
-	}
-	_, err = c.albumStore.Create(context.Background(), sanitized, relPathForDB, description)
-	if err != nil {
-		// best-effort cleanup of the folder we just created on disk
-		_ = RenameAlbumFolder(c.driveRoot, relPathForDB, relPathForDB)
-		return fmt.Errorf("create album: %w", err)
-	}
-
-	c.RefreshAsync(c.ctx)
-	return nil
-}
-
-// UpdateAlbum computes the new relative path; if the path changed from the
-// existing, RenameAlbumFolder on disk. If the SQLite update fails, compensate
-// by renaming the folder back and reporting both errors via errors.Join.
-// Returns an error immediately if the drive is nil or read-only (SC-006).
-func (c *Controller) UpdateAlbum(id int64, name, description string) error {
-	// read-only guard: reject writes when drive is nil or read-only
-	if c.ReadOnly() {
-		return errors.New("cannot update album: drive is nil or read-only")
-	}
-
-	// sanitize folder name
-	sanitized, err := SanitizeAlbumFolder(name)
-	if err != nil {
-		return fmt.Errorf("sanitize album folder: %w", err)
-	}
-
-	// compute new relative path
-	newRelPath := AlbumRelPath(c.albumDir, sanitized)
-
-	// read current album to get existing rel path
-	var existingRelPath string
-	if c.albumStore != nil {
-		album, err := c.albumStore.Get(context.Background(), id)
-		if err != nil {
-			return fmt.Errorf("get album %d: %w", id, err)
-		}
-		existingRelPath = album.RelativePath
-	}
-
-	// if path changed, rename folder on disk
-	var renameErr error
-	if existingRelPath != newRelPath {
-		if err := RenameAlbumFolder(c.driveRoot, existingRelPath, newRelPath); err != nil {
-			renameErr = fmt.Errorf("rename album folder forward: %w", err)
-			// continue with DB update; compensation will rename back
-		}
-	}
-
-	// update in DB
-	if c.albumStore == nil {
-		return errors.New("album store not attached")
-	}
-	updateErr := c.albumStore.Update(context.Background(), id, name, newRelPath, description)
-
-	// compensation: if DB update failed, rename folder back
-	var compensationErr error
-	if updateErr != nil {
-		// rename back to original if we renamed forward
-		if existingRelPath != newRelPath {
-			backErr := RenameAlbumFolder(c.driveRoot, newRelPath, existingRelPath)
-			if backErr != nil {
-				compensationErr = fmt.Errorf("rename album folder back: %w", backErr)
-			}
-		}
-		// join errors
-		if renameErr != nil {
-			return errors.Join(renameErr, compensationErr)
-		}
-		return compensationErr
-	}
-
-	// success: refresh state
-	c.RefreshAsync(c.ctx)
-	return nil
-}
-
-// MergeAlbums reassigns all media from source album to target album in the DB.
-// Returns an error immediately if the drive is nil or read-only (SC-006).
-func (c *Controller) MergeAlbums(sourceID, targetID int64) error {
-	// read-only guard: reject writes when drive is nil or read-only
-	if c.ReadOnly() {
-		return errors.New("cannot merge albums: drive is nil or read-only")
-	}
-
-	if c.albumStore == nil {
-		return errors.New("album store not attached")
-	}
-	if err := c.albumStore.Merge(context.Background(), sourceID, targetID); err != nil {
-		return fmt.Errorf("merge albums: %w", err)
-	}
-	c.RefreshAsync(c.ctx)
-	return nil
-}
-
-// DeleteAlbum deletes only the album row in the DB; media files on disk are
-// preserved (album_id is cleared via ON DELETE SET NULL). Refreshes state.
-// Returns an error immediately if the drive is nil or read-only (SC-006).
-func (c *Controller) DeleteAlbum(id int64) error {
-	// read-only guard: reject writes when drive is nil or read-only
-	if c.ReadOnly() {
-		return errors.New("cannot delete album: drive is nil or read-only")
-	}
-
-	if c.albumStore == nil {
-		return errors.New("album store not attached")
-	}
-	if err := c.albumStore.Delete(context.Background(), id); err != nil {
-		return fmt.Errorf("delete album: %w", err)
-	}
-	// media files on disk are preserved; only the DB row is removed
-	c.RefreshAsync(c.ctx)
-	return nil
-}
-
-// RemoveMemberFromAlbum clears the album_id for the given media item, effectively
-// removing it from its album. Since MediaStore is a placeholder interface and
-// AlbumStore has no RemoveMember method, we implement this via direct SQL
-// using the controller's drive root path to locate the library DB.
-// Returns an error immediately if the drive is nil or read-only (SC-006).
-func (c *Controller) RemoveMemberFromAlbum(mediaID int64) error {
-	// read-only guard
-	if c.ReadOnly() {
-		return errors.New("cannot remove member from album: drive is nil or read-only")
-	}
-
-	if c.mediaStore == nil {
-		return errors.New("media store not attached")
-	}
-	// Direct SQL approach: set album_id = NULL for the media item.
-	// We construct the DB path from the drive root and execute the update.
-	// In a full implementation, the controller would hold a *storage.MediaRepo.
-	// For now, we note the requirement and return a descriptive error.
-	return fmt.Errorf("remove member from album: media store not configured for direct DB update; configure MediaStore with DB access or add *storage.MediaRepo to Controller")
-}
-
-// MoveMediaToAlbum updates the album_id for the given media item.
-// Returns an error immediately if the drive is nil or read-only (SC-006).
-func (c *Controller) MoveMediaToAlbum(mediaID int64, albumID int64) error {
-	// read-only guard
-	if c.ReadOnly() {
-		return errors.New("cannot move media to album: drive is nil or read-only")
-	}
-
-	if c.mediaStore == nil {
-		return errors.New("media store not attached")
-	}
-	// Similarly, MoveMediaToAlbum requires access to the media repository.
-	// Since the controller's listed fields don't include a *storage.MediaRepo,
-	// we return an error asking for proper configuration.
-	//
-	// In a full implementation, the controller would hold a *storage.MediaRepo
-	// or have direct DB access to execute: UPDATE media_items SET album_id = ? WHERE id = ?.
-	return fmt.Errorf("move media to album: media store not configured for direct DB update; configure MediaStore or add DB access to Controller")
-}
-
-// SaveMediaTags sets the tags for the given media item.
-// Returns an error immediately if the drive is nil or read-only (SC-006).
-func (c *Controller) SaveMediaTags(mediaID int64, names []string) error {
-	// read-only guard
-	if c.ReadOnly() {
-		return errors.New("cannot save tags: drive is nil or read-only")
-	}
-
-	if c.tagStore == nil {
-		return errors.New("tag store not attached")
-	}
-	_, err := c.tagStore.SetMediaTags(context.Background(), mediaID, names)
-	if err != nil {
-		return fmt.Errorf("save media tags: %w", err)
-	}
-	return nil
-}
-
-// ReadOnly returns whether the controller is in read-only mode (drive nil or read-only).
+// ReadOnly reports whether mutations must be rejected (no drive, read-only drive,
+// or no album store attached).
 func (c *Controller) ReadOnly() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.readOnly || c.drive == nil
+	return c.isReadOnlyLocked()
 }
 
-// OnMediaChanged returns a callback function that can be wired by the UI/app
-// to trigger cross-refresh (dashboard/catalog updates when media or albums change).
-func (c *Controller) OnMediaChanged() func() {
-	return func() {
-		c.emitChange()
+// Snapshot returns a cloned, race-safe snapshot of the current controller state.
+func (c *Controller) Snapshot() Snapshot {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	var drv *domain.DriveInfo
+	if c.drive != nil {
+		cp := *c.drive
+		drv = &cp
+	}
+	var sel *domain.Album
+	if c.selectedAlbum != nil {
+		cp := *c.selectedAlbum
+		sel = &cp
+	}
+	var tagsCopy map[int64][]domain.Tag
+	if len(c.tags) > 0 {
+		tagsCopy = make(map[int64][]domain.Tag, len(c.tags))
+		for mediaID, list := range c.tags {
+			tagsCopy[mediaID] = slices.Clone(list)
+		}
+	}
+	return Snapshot{
+		Drive:         drv,
+		ReadOnly:      c.isReadOnlyLocked(),
+		Summaries:     slices.Clone(c.summaries),
+		SelectedAlbum: sel,
+		Media:         slices.Clone(c.media),
+		Tags:          tagsCopy,
+		Loading:       c.loading,
+		LoadErr:       c.loadErr,
+		Search:        c.search,
 	}
 }
 
-// OnAlbumsChanged returns a callback function that can be wired by the UI/app
-// to trigger cross-refresh when the album list changes.
-func (c *Controller) OnAlbumsChanged() func() {
-	return func() {
-		c.emitChange()
+// Refresh starts a generation-guarded asynchronous reload off the UI thread.
+func (c *Controller) Refresh() {
+	c.mu.Lock()
+	if c.albumStore == nil {
+		c.loading = false
+		c.mu.Unlock()
+		return
+	}
+	baseCtx := c.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	c.gen++
+	gen := c.gen
+	c.loading = true
+	c.loadErr = ""
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	c.emitChange()
+	go func() {
+		defer c.wg.Done()
+		ctx, cancel := context.WithTimeout(baseCtx, queryTimeout)
+		defer cancel()
+		_ = c.loadWithGen(ctx, gen)
+	}()
+}
+
+// RefreshSync synchronously reloads album summaries and, when an album is selected,
+// its metadata, member media items, and per-member tags.
+func (c *Controller) RefreshSync(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	if c.albumStore == nil {
+		c.loading = false
+		c.mu.Unlock()
+		return nil
+	}
+	c.gen++
+	gen := c.gen
+	c.loading = true
+	c.loadErr = ""
+	c.mu.Unlock()
+
+	return c.loadWithGen(ctx, gen)
+}
+
+func (c *Controller) loadWithGen(ctx context.Context, gen uint64) error {
+	c.mu.RLock()
+	if c.gen != gen || c.albumStore == nil {
+		c.mu.RUnlock()
+		return nil
+	}
+	albumStore := c.albumStore
+	tagStore := c.tagStore
+	selectedID := c.selectedAlbumID
+	c.mu.RUnlock()
+
+	summaries, err := albumStore.ListSummaries(ctx)
+	if err != nil {
+		c.finishLoadError(gen, err)
+		return err
+	}
+
+	var (
+		selectedAlbum  *domain.Album
+		media          []domain.MediaItem
+		tagsMap        map[int64][]domain.Tag
+		memberTagNames map[int64][]string
+		resetSelection bool
+	)
+
+	if selectedID > 0 {
+		album, getErr := albumStore.GetByID(ctx, selectedID)
+		if errors.Is(getErr, storage.ErrNotFound) {
+			resetSelection = true
+		} else if getErr != nil {
+			c.finishLoadError(gen, getErr)
+			return getErr
+		} else {
+			cp := album
+			selectedAlbum = &cp
+			media, err = albumStore.ListAlbumMedia(ctx, selectedID)
+			if err != nil {
+				c.finishLoadError(gen, err)
+				return err
+			}
+			tagsMap = make(map[int64][]domain.Tag, len(media))
+			memberTagNames = make(map[int64][]string, len(media))
+			if tagStore != nil {
+				for _, member := range media {
+					itemTags, tagErr := tagStore.TagsForMedia(ctx, member.ID)
+					if tagErr != nil {
+						if ctx.Err() != nil {
+							c.mu.Lock()
+							if c.gen == gen {
+								c.loading = false
+							}
+							c.mu.Unlock()
+							return tagErr
+						}
+						continue
+					}
+					tagsMap[member.ID] = itemTags
+					names := make([]string, len(itemTags))
+					for i, tg := range itemTags {
+						names[i] = tg.Name
+					}
+					memberTagNames[member.ID] = names
+				}
+			}
+		}
+	}
+
+	c.mu.Lock()
+	if c.gen != gen {
+		c.mu.Unlock()
+		return nil
+	}
+	c.summaries = summaries
+	c.loading = false
+	c.loadErr = ""
+	if resetSelection {
+		c.selectedAlbumID = 0
+		c.selectedAlbum = nil
+		c.media = nil
+		c.tags = make(map[int64][]domain.Tag)
+		c.memberTags = make(map[int64][]string)
+		c.moveTargets = make(map[int64]int64)
+	} else if selectedID > 0 {
+		c.selectedAlbum = selectedAlbum
+		c.media = media
+		c.tags = tagsMap
+		c.memberTags = memberTagNames
+	} else {
+		c.selectedAlbum = nil
+		c.media = nil
+		c.tags = make(map[int64][]domain.Tag)
+		c.memberTags = make(map[int64][]string)
+	}
+	c.mu.Unlock()
+
+	c.emitChange()
+	return nil
+}
+
+func (c *Controller) finishLoadError(gen uint64, err error) {
+	c.mu.Lock()
+	if c.gen != gen {
+		c.mu.Unlock()
+		return
+	}
+	c.loading = false
+	c.loadErr = err.Error()
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// OpenAlbum selects an album by ID, clears prior detail and dialog state,
+// and triggers an asynchronous refresh to load its metadata, members, and tags.
+func (c *Controller) OpenAlbum(id int64) {
+	if id <= 0 {
+		c.BackToGallery()
+		return
+	}
+
+	c.mu.Lock()
+	c.selectedAlbumID = id
+	c.selectedAlbum = nil
+	c.media = nil
+	c.tags = make(map[int64][]domain.Tag)
+	c.memberTags = make(map[int64][]string)
+	c.moveTargets = make(map[int64]int64)
+	c.closeDialogsLocked()
+	hasStore := c.albumStore != nil
+	c.mu.Unlock()
+
+	if hasStore {
+		c.Refresh()
+		return
+	}
+	c.emitChange()
+}
+
+// BackToGallery clears the selected album and detail state and notifies listeners.
+func (c *Controller) BackToGallery() {
+	c.mu.Lock()
+	c.gen++
+	c.loading = false
+	c.loadErr = ""
+	c.selectedAlbumID = 0
+	c.selectedAlbum = nil
+	c.media = nil
+	c.tags = make(map[int64][]domain.Tag)
+	c.memberTags = make(map[int64][]string)
+	c.moveTargets = make(map[int64]int64)
+	c.closeDialogsLocked()
+	c.mu.Unlock()
+
+	c.emitChange()
+}
+
+// OpenCreateDialog opens the create-album dialog when the controller is writable.
+func (c *Controller) OpenCreateDialog() {
+	c.mu.Lock()
+	if c.isReadOnlyLocked() {
+		c.mu.Unlock()
+		c.notify(readOnlyWarning, components.ToastWarning)
+		return
+	}
+	c.closeDialogsLocked()
+	c.createOpen = true
+	c.createName = ""
+	c.createDesc = ""
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// OpenRenameDialog opens the rename-album dialog prefilled from the selected album.
+func (c *Controller) OpenRenameDialog() {
+	c.mu.Lock()
+	if c.isReadOnlyLocked() {
+		c.mu.Unlock()
+		c.notify(readOnlyWarning, components.ToastWarning)
+		return
+	}
+	if c.selectedAlbum == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.closeDialogsLocked()
+	c.renameOpen = true
+	c.renameName = c.selectedAlbum.Name
+	c.renameDesc = c.selectedAlbum.Description
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// OpenMergeDialog opens the merge-album dialog, defaulting the destination to
+// the first other album summary when available.
+func (c *Controller) OpenMergeDialog() {
+	c.mu.Lock()
+	if c.isReadOnlyLocked() {
+		c.mu.Unlock()
+		c.notify(readOnlyWarning, components.ToastWarning)
+		return
+	}
+	if c.selectedAlbum == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.closeDialogsLocked()
+	c.mergeOpen = true
+	c.mergeTargetID = 0
+	for _, summary := range c.summaries {
+		if summary.Album.ID != c.selectedAlbum.ID {
+			c.mergeTargetID = summary.Album.ID
+			break
+		}
+	}
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// OpenDeleteDialog opens the delete-album confirmation dialog with confirmation reset.
+func (c *Controller) OpenDeleteDialog() {
+	c.mu.Lock()
+	if c.isReadOnlyLocked() {
+		c.mu.Unlock()
+		c.notify(readOnlyWarning, components.ToastWarning)
+		return
+	}
+	if c.selectedAlbum == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.closeDialogsLocked()
+	c.deleteOpen = true
+	c.deleteConfirmed = false
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// CloseDialogs closes all album dialogs and clears delete confirmation.
+func (c *Controller) CloseDialogs() {
+	c.mu.Lock()
+	c.closeDialogsLocked()
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// CreateAlbum sanitizes the album name, ensures its folder exists under the drive's
+// configured album location, persists the DB row, and removes a newly created empty
+// folder if the DB insert fails.
+func (c *Controller) CreateAlbum(ctx context.Context, name, description string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	driveRoot, albumLocation, albumStore, _, _, err := c.guardWritable("create album")
+	if err != nil {
+		return err
+	}
+
+	trimmedName := strings.TrimSpace(name)
+	trimmedDesc := strings.TrimSpace(description)
+	sanitized, err := SanitizeAlbumFolder(trimmedName)
+	if err != nil {
+		c.notify("Invalid album name: "+err.Error(), components.ToastError)
+		return fmt.Errorf("sanitize album folder: %w", err)
+	}
+	relPath, err := AlbumRelPath(albumLocation, sanitized)
+	if err != nil {
+		c.notify("Invalid album folder path: "+err.Error(), components.ToastError)
+		return fmt.Errorf("compute album path: %w", err)
+	}
+
+	absPath, err := resolveUnderDriveRoot(driveRoot, relPath)
+	if err != nil {
+		c.notify("Invalid album folder path: "+err.Error(), components.ToastError)
+		return err
+	}
+	_, statErr := os.Stat(absPath)
+	createdDir := errors.Is(statErr, os.ErrNotExist)
+
+	if err := EnsureAlbumFolder(driveRoot, relPath); err != nil {
+		c.notify("Could not create album folder: "+err.Error(), components.ToastError)
+		return fmt.Errorf("ensure album folder: %w", err)
+	}
+
+	_, err = albumStore.Create(ctx, domain.Album{
+		Name:         trimmedName,
+		RelativePath: relPath,
+		Description:  trimmedDesc,
+	})
+	if err != nil {
+		if createdDir {
+			_ = os.Remove(absPath)
+		}
+		c.notify("Could not create album: "+err.Error(), components.ToastError)
+		return fmt.Errorf("create album: %w", err)
+	}
+
+	_ = c.RefreshSync(ctx)
+	c.emitMediaChanged()
+	c.notify("Album \""+trimmedName+"\" created", components.ToastSuccess)
+	return nil
+}
+
+// UpdateAlbum renames the album folder on disk when its relative path changes and
+// updates the DB row. If the DB update fails after renaming on disk, it compensates
+// by renaming the folder back and joins both errors if rollback fails.
+func (c *Controller) UpdateAlbum(ctx context.Context, id int64, name, description string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	driveRoot, albumLocation, albumStore, _, _, err := c.guardWritable("update album")
+	if err != nil {
+		return err
+	}
+
+	trimmedName := strings.TrimSpace(name)
+	trimmedDesc := strings.TrimSpace(description)
+	sanitized, err := SanitizeAlbumFolder(trimmedName)
+	if err != nil {
+		c.notify("Invalid album name: "+err.Error(), components.ToastError)
+		return fmt.Errorf("sanitize album folder: %w", err)
+	}
+	newRel, err := AlbumRelPath(albumLocation, sanitized)
+	if err != nil {
+		c.notify("Invalid album folder path: "+err.Error(), components.ToastError)
+		return fmt.Errorf("compute album path: %w", err)
+	}
+
+	existing, err := albumStore.GetByID(ctx, id)
+	if err != nil {
+		c.notify("Could not load album: "+err.Error(), components.ToastError)
+		return fmt.Errorf("get album %d: %w", id, err)
+	}
+
+	oldRel := strings.ReplaceAll(strings.TrimSpace(existing.RelativePath), "\\", "/")
+	renamedOnDisk := false
+	if oldRel != "" && newRel != "" && oldRel != newRel {
+		renameErr := RenameAlbumFolder(driveRoot, oldRel, newRel)
+		if renameErr != nil && !errors.Is(renameErr, os.ErrNotExist) {
+			c.notify("Could not rename album folder: "+renameErr.Error(), components.ToastError)
+			return fmt.Errorf("rename album folder %s -> %s: %w", oldRel, newRel, renameErr)
+		}
+		renamedOnDisk = renameErr == nil
+	}
+
+	if updateErr := albumStore.Update(ctx, id, trimmedName, newRel, trimmedDesc); updateErr != nil {
+		if renamedOnDisk {
+			if backErr := RenameAlbumFolder(driveRoot, newRel, oldRel); backErr != nil {
+				joined := errors.Join(updateErr, fmt.Errorf("rollback folder rename %s -> %s: %w", newRel, oldRel, backErr))
+				c.notify("Album update failed and folder rollback failed — reconciliation may be needed: "+joined.Error(), components.ToastError)
+				return joined
+			}
+		}
+		c.notify("Could not update album: "+updateErr.Error(), components.ToastError)
+		return fmt.Errorf("update album %d: %w", id, updateErr)
+	}
+
+	_ = c.RefreshSync(ctx)
+	c.emitMediaChanged()
+	c.notify("Album \""+trimmedName+"\" updated", components.ToastSuccess)
+	return nil
+}
+
+// MergeAlbums reassigns member rows from sourceID to targetID in SQLite only;
+// media files remain in place on disk.
+func (c *Controller) MergeAlbums(ctx context.Context, sourceID, targetID int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _, albumStore, _, _, err := c.guardWritable("merge albums")
+	if err != nil {
+		return err
+	}
+	if sourceID <= 0 || targetID <= 0 || sourceID == targetID {
+		err := errors.New("choose two different albums to merge")
+		c.notify(err.Error(), components.ToastWarning)
+		return err
+	}
+
+	if err := albumStore.Merge(ctx, sourceID, targetID); err != nil {
+		c.notify("Could not merge albums: "+err.Error(), components.ToastError)
+		return fmt.Errorf("merge albums %d -> %d: %w", sourceID, targetID, err)
+	}
+
+	c.mu.Lock()
+	if c.selectedAlbumID == sourceID {
+		c.selectedAlbumID = targetID
+		c.selectedAlbum = nil
+		c.media = nil
+		c.tags = make(map[int64][]domain.Tag)
+		c.memberTags = make(map[int64][]string)
+		c.moveTargets = make(map[int64]int64)
+	}
+	c.mu.Unlock()
+
+	_ = c.RefreshSync(ctx)
+	c.emitMediaChanged()
+	c.notify("Albums merged (files kept in place)", components.ToastSuccess)
+	return nil
+}
+
+// DeleteAlbum removes only the album row in SQLite; all media files on disk are preserved.
+func (c *Controller) DeleteAlbum(ctx context.Context, id int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _, albumStore, _, _, err := c.guardWritable("delete album")
+	if err != nil {
+		return err
+	}
+
+	if err := albumStore.Delete(ctx, id); err != nil {
+		c.notify("Could not delete album: "+err.Error(), components.ToastError)
+		return fmt.Errorf("delete album %d: %w", id, err)
+	}
+
+	c.mu.Lock()
+	if c.selectedAlbumID == id {
+		c.selectedAlbumID = 0
+		c.selectedAlbum = nil
+		c.media = nil
+		c.tags = make(map[int64][]domain.Tag)
+		c.memberTags = make(map[int64][]string)
+		c.moveTargets = make(map[int64]int64)
+	}
+	c.mu.Unlock()
+
+	_ = c.RefreshSync(ctx)
+	c.emitMediaChanged()
+	c.notify("Album deleted (files preserved on disk)", components.ToastSuccess)
+	return nil
+}
+
+// RemoveMemberFromAlbum clears the media item's album assignment without touching disk files.
+func (c *Controller) RemoveMemberFromAlbum(ctx context.Context, mediaID int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _, _, mediaStore, _, err := c.guardWritable("remove media from album")
+	if err != nil {
+		return err
+	}
+	if mediaStore == nil {
+		err := errors.New("media store not attached")
+		c.notify("Could not remove item from album: "+err.Error(), components.ToastError)
+		return err
+	}
+
+	if err := mediaStore.MoveToAlbum(ctx, mediaID, nil); err != nil {
+		c.notify("Could not remove item from album: "+err.Error(), components.ToastError)
+		return fmt.Errorf("remove media %d from album: %w", mediaID, err)
+	}
+
+	_ = c.RefreshSync(ctx)
+	c.emitMediaChanged()
+	c.notify("Removed item from album (file preserved)", components.ToastInfo)
+	return nil
+}
+
+// MoveMediaToAlbum assigns mediaID to targetAlbumID in SQLite without touching disk files.
+func (c *Controller) MoveMediaToAlbum(ctx context.Context, mediaID, targetAlbumID int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _, _, mediaStore, _, err := c.guardWritable("move media to album")
+	if err != nil {
+		return err
+	}
+	if mediaStore == nil {
+		err := errors.New("media store not attached")
+		c.notify("Could not move item to album: "+err.Error(), components.ToastError)
+		return err
+	}
+	if targetAlbumID <= 0 {
+		err := errors.New("select a destination album")
+		c.notify(err.Error(), components.ToastWarning)
+		return err
+	}
+
+	target := targetAlbumID
+	if err := mediaStore.MoveToAlbum(ctx, mediaID, &target); err != nil {
+		c.notify("Could not move item to album: "+err.Error(), components.ToastError)
+		return fmt.Errorf("move media %d to album %d: %w", mediaID, targetAlbumID, err)
+	}
+
+	_ = c.RefreshSync(ctx)
+	c.emitMediaChanged()
+	c.notify("Moved item to album", components.ToastSuccess)
+	return nil
+}
+
+// SaveMediaTags persists tags for mediaID and updates cached tag slices with the
+// canonical casing returned by tagStore.
+func (c *Controller) SaveMediaTags(ctx context.Context, mediaID int64, names []string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _, _, _, tagStore, err := c.guardWritable("save tags")
+	if err != nil {
+		return err
+	}
+	if tagStore == nil {
+		err := errors.New("tag store not attached")
+		c.notify("Could not save tags: "+err.Error(), components.ToastError)
+		return err
+	}
+
+	saved, err := tagStore.SetMediaTags(ctx, mediaID, names)
+	if err != nil {
+		c.notify("Could not save tags: "+err.Error(), components.ToastError)
+		return fmt.Errorf("save tags for media %d: %w", mediaID, err)
+	}
+
+	canonicalNames := make([]string, len(saved))
+	for i, tg := range saved {
+		canonicalNames[i] = tg.Name
+	}
+
+	c.mu.Lock()
+	if c.tagStore == tagStore {
+		nextTags := make(map[int64][]domain.Tag, len(c.tags)+1)
+		for id, list := range c.tags {
+			nextTags[id] = list
+		}
+		nextTags[mediaID] = slices.Clone(saved)
+		c.tags = nextTags
+
+		nextMemberTags := make(map[int64][]string, len(c.memberTags)+1)
+		for id, list := range c.memberTags {
+			nextMemberTags[id] = list
+		}
+		nextMemberTags[mediaID] = canonicalNames
+		c.memberTags = nextMemberTags
+	}
+	c.mu.Unlock()
+
+	c.emitChange()
+	c.emitMediaChanged()
+	return nil
+}
+
+// SubmitCreate runs CreateAlbum off the UI thread and closes dialogs on success.
+func (c *Controller) SubmitCreate() {
+	c.mu.RLock()
+	name := c.createName
+	desc := c.createDesc
+	c.mu.RUnlock()
+
+	c.runAsync(func(ctx context.Context) {
+		if err := c.CreateAlbum(ctx, name, desc); err == nil {
+			c.CloseDialogs()
+		}
+	})
+}
+
+// SubmitRename runs UpdateAlbum off the UI thread and closes dialogs on success.
+func (c *Controller) SubmitRename() {
+	c.mu.RLock()
+	var id int64
+	if c.selectedAlbum != nil {
+		id = c.selectedAlbum.ID
+	}
+	name := c.renameName
+	desc := c.renameDesc
+	c.mu.RUnlock()
+	if id <= 0 {
+		return
+	}
+
+	c.runAsync(func(ctx context.Context) {
+		if err := c.UpdateAlbum(ctx, id, name, desc); err == nil {
+			c.CloseDialogs()
+		}
+	})
+}
+
+// SubmitMerge runs MergeAlbums off the UI thread and closes dialogs on success.
+func (c *Controller) SubmitMerge() {
+	c.mu.RLock()
+	var sourceID int64
+	if c.selectedAlbum != nil {
+		sourceID = c.selectedAlbum.ID
+	}
+	targetID := c.mergeTargetID
+	c.mu.RUnlock()
+	if sourceID <= 0 {
+		return
+	}
+
+	c.runAsync(func(ctx context.Context) {
+		if err := c.MergeAlbums(ctx, sourceID, targetID); err == nil {
+			c.CloseDialogs()
+		}
+	})
+}
+
+// SubmitDelete runs DeleteAlbum off the UI thread when confirmed and closes dialogs on success.
+func (c *Controller) SubmitDelete() {
+	c.mu.RLock()
+	if c.isReadOnlyLocked() {
+		c.mu.RUnlock()
+		c.notify(readOnlyWarning, components.ToastWarning)
+		return
+	}
+	var id int64
+	if c.selectedAlbum != nil {
+		id = c.selectedAlbum.ID
+	}
+	confirmed := c.deleteConfirmed
+	c.mu.RUnlock()
+	if id <= 0 || !confirmed {
+		return
+	}
+
+	c.runAsync(func(ctx context.Context) {
+		if err := c.DeleteAlbum(ctx, id); err == nil {
+			c.CloseDialogs()
+		}
+	})
+}
+
+// SubmitRemoveMember runs RemoveMemberFromAlbum off the UI thread.
+func (c *Controller) SubmitRemoveMember(mediaID int64) {
+	c.runAsync(func(ctx context.Context) {
+		_ = c.RemoveMemberFromAlbum(ctx, mediaID)
+	})
+}
+
+// SubmitMoveMember runs MoveMediaToAlbum off the UI thread.
+func (c *Controller) SubmitMoveMember(mediaID, targetAlbumID int64) {
+	c.runAsync(func(ctx context.Context) {
+		_ = c.MoveMediaToAlbum(ctx, mediaID, targetAlbumID)
+	})
+}
+
+// SubmitSaveTags runs SaveMediaTags off the UI thread with a cloned copy of names.
+func (c *Controller) SubmitSaveTags(mediaID int64, names []string) {
+	cloned := slices.Clone(names)
+	c.runAsync(func(ctx context.Context) {
+		_ = c.SaveMediaTags(ctx, mediaID, cloned)
+	})
+}
+
+func (c *Controller) runAsync(fn func(ctx context.Context)) {
+	c.mu.Lock()
+	baseCtx := c.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		ctx, cancel := context.WithTimeout(baseCtx, queryTimeout)
+		defer cancel()
+		fn(ctx)
+	}()
+}
+
+func (c *Controller) guardWritable(action string) (driveRoot, albumLocation string, albumStore AlbumStore, mediaStore MediaStore, tagStore TagStore, err error) {
+	c.mu.RLock()
+	if c.isReadOnlyLocked() {
+		c.mu.RUnlock()
+		c.notify(readOnlyWarning, components.ToastWarning)
+		return "", "", nil, nil, nil, fmt.Errorf("cannot %s: drive is read-only or detached", action)
+	}
+	driveRoot = c.drive.Path
+	albumLocation = c.albumLocationLocked()
+	albumStore = c.albumStore
+	mediaStore = c.mediaStore
+	tagStore = c.tagStore
+	c.mu.RUnlock()
+	return driveRoot, albumLocation, albumStore, mediaStore, tagStore, nil
+}
+
+func (c *Controller) isReadOnlyLocked() bool {
+	return c.drive == nil || c.drive.ReadOnly || c.albumStore == nil
+}
+
+func (c *Controller) albumLocationLocked() string {
+	loc := strings.TrimSpace(c.cfg.AlbumLocation)
+	if loc == "" {
+		return driveconfig.DefaultAlbumLocation
+	}
+	return loc
+}
+
+func (c *Controller) closeDialogsLocked() {
+	c.createOpen = false
+	c.renameOpen = false
+	c.mergeOpen = false
+	c.deleteOpen = false
+	c.deleteConfirmed = false
+}
+
+func (c *Controller) notify(text, toastType string) {
+	c.mu.RLock()
+	cb := c.OnNotify
+	c.mu.RUnlock()
+	if cb != nil {
+		cb(text, toastType)
 	}
 }
 
-// emitChange notifies any wired listeners of a state change.
-// The actual OnStateChanged callback is wired by internal/app.
 func (c *Controller) emitChange() {
 	c.mu.RLock()
-	_ = c.readOnly
+	cb := c.OnStateChanged
 	c.mu.RUnlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+func (c *Controller) emitMediaChanged() {
+	c.mu.RLock()
+	cb := c.OnMediaChanged
+	c.mu.RUnlock()
+	if cb != nil {
+		cb()
+	}
 }
