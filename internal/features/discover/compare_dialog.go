@@ -101,7 +101,7 @@ func (c *Controller) buildCompareDialog(ctx *ui.Context) {
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				components.Text(ctx, "Duplicate Comparison").FontSize(16).Bold().TextColor(t.Text)
 				ui.Spacer(ctx)
-				components.IconButton(ctx, lucide.X(), "Close comparison", components.IconButtonPlain).OnClick(func() {
+				components.Button(ctx, "Close", components.ButtonGhost).OnClick(func() {
 					c.mu.Lock()
 					c.compareOpen = false
 					c.mu.Unlock()

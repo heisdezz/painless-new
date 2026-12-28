@@ -36,7 +36,6 @@ func (c *Controller) buildCreateDialog(ctx *ui.Context, snap Snapshot) {
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				components.Text(ctx, "Create Album").FontSize(16).Bold().TextColor(t.Text)
 				ui.Spacer(ctx)
-				components.IconButton(ctx, lucide.X(), "Close", components.IconButtonPlain).OnClick(c.CloseDialogs)
 			})
 
 			components.Text(ctx, "Creates a folder inside this drive's configured album location and registers the album in the catalog.").
@@ -89,7 +88,6 @@ func (c *Controller) buildRenameDialog(ctx *ui.Context, snap Snapshot) {
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				components.Text(ctx, "Rename Album").FontSize(16).Bold().TextColor(t.Text)
 				ui.Spacer(ctx)
-				components.IconButton(ctx, lucide.X(), "Close", components.IconButtonPlain).OnClick(c.CloseDialogs)
 			})
 
 			components.Text(ctx, "Updates the album name, description, and folder path on disk. The folder rename is rolled back if saving fails.").
@@ -140,7 +138,6 @@ func (c *Controller) buildMergeDialog(ctx *ui.Context, snap Snapshot) {
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				components.Text(ctx, "Merge Album").FontSize(16).Bold().TextColor(t.Text)
 				ui.Spacer(ctx)
-				components.IconButton(ctx, lucide.X(), "Close", components.IconButtonPlain).OnClick(c.CloseDialogs)
 			})
 
 			var sourceID int64
@@ -227,7 +224,6 @@ func (c *Controller) buildDeleteDialog(ctx *ui.Context, snap Snapshot) {
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				components.Text(ctx, "Delete Album").FontSize(16).Bold().TextColor(t.Text)
 				ui.Spacer(ctx)
-				components.IconButton(ctx, lucide.X(), "Close", components.IconButtonPlain).OnClick(c.CloseDialogs)
 			})
 
 			if snap.SelectedAlbum != nil {
@@ -294,7 +290,6 @@ func (c *Controller) buildTagsDialog(ctx *ui.Context, snap Snapshot) {
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				components.Text(ctx, "Set tags").FontSize(16).Bold().TextColor(t.Text)
 				ui.Spacer(ctx)
-				components.IconButton(ctx, lucide.X(), "Close", components.IconButtonPlain).OnClick(c.CloseTagsDialog)
 			})
 
 			if name != "" {
@@ -354,7 +349,6 @@ func (c *Controller) buildMoveDialog(ctx *ui.Context, snap Snapshot) {
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				components.Text(ctx, "Move to album").FontSize(16).Bold().TextColor(t.Text)
 				ui.Spacer(ctx)
-				components.IconButton(ctx, lucide.X(), "Close", components.IconButtonPlain).OnClick(c.CloseMoveDialog)
 			})
 
 			if name != "" {
