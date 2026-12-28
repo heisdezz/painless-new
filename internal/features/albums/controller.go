@@ -63,25 +63,29 @@ type Controller struct {
 	detailSelection  ui.Selection[any]
 
 	// Retained UI state (owned by UI thread; view builders bind directly).
-	search          string
-	memberTags      map[int64][]string
-	moveTargets     map[int64]int64
-	createOpen      bool
-	createName      string
-	createDesc      string
-	renameOpen      bool
-	renameName      string
-	renameDesc      string
-	mergeOpen       bool
-	mergeTargetID   int64
-	moveOpen        bool
-	moveMediaID     int64
-	moveTargetID    int64
-	tagsOpen        bool
-	tagsMediaID     int64
-	tagsDraft       []string
-	deleteOpen      bool
-	deleteConfirmed bool
+	search            string
+	memberTags        map[int64][]string
+	moveTargets       map[int64]int64
+	createOpen        bool
+	createName        string
+	createDesc        string
+	renameOpen        bool
+	renameName        string
+	renameDesc        string
+	mergeOpen         bool
+	mergeTargetID     int64
+	moveOpen          bool
+	moveMediaID       int64
+	moveTargetID      int64
+	moveSearch        string // bound TextBox value (UI thread)
+	moveSearchSeen    string // last value the debounce was scheduled for
+	moveSearchApplied string // debounced filter actually applied to the list
+	moveSearchGen     uint64
+	tagsOpen          bool
+	tagsMediaID       int64
+	tagsDraft         []string
+	deleteOpen        bool
+	deleteConfirmed   bool
 
 	// Callbacks wired by internal/app.
 	OnNotify       func(text, toastType string)
@@ -645,6 +649,10 @@ func (c *Controller) OpenMoveDialog(mediaID int64) {
 	c.closeDialogsLocked()
 	c.moveMediaID = mediaID
 	c.moveTargetID = c.moveTargets[mediaID]
+	c.moveSearch = ""
+	c.moveSearchSeen = ""
+	c.moveSearchApplied = ""
+	c.moveSearchGen++
 	c.moveOpen = true
 	c.mu.Unlock()
 	c.emitChange()
@@ -671,6 +679,41 @@ func (c *Controller) SubmitMoveDialog() {
 		c.SubmitMoveMember(id, target)
 	}
 	c.emitChange()
+}
+
+// moveSearchDebounceDelay is how long typing must pause before the move
+// modal's album filter applies.
+const moveSearchDebounceDelay = 300 * time.Millisecond
+
+// scheduleMoveSearchDebounce notice a new search text (called from the
+// move dialog build, UI thread) and, after a short pause with no further
+// edits, applies it as the list filter and requests a redraw. Superseded
+// timers are generation-guarded so only the latest text applies.
+func (c *Controller) scheduleMoveSearchDebounce() {
+	c.mu.Lock()
+	if c.moveSearch == c.moveSearchSeen {
+		c.mu.Unlock()
+		return
+	}
+	c.moveSearchSeen = c.moveSearch
+	c.moveSearchGen++
+	gen := c.moveSearchGen
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		time.Sleep(moveSearchDebounceDelay)
+		c.mu.Lock()
+		current := c.moveSearchGen == gen
+		if current {
+			c.moveSearchApplied = c.moveSearch
+		}
+		c.mu.Unlock()
+		if current {
+			c.emitChange()
+		}
+	}()
 }
 
 // OpenTagsDialog opens the member tag editor modal (from the card context

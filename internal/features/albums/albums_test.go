@@ -994,7 +994,7 @@ func TestUIDetailViewWritableAndReadOnly(t *testing.T) {
 		t.Fatalf("expected persisted tags [Beach Sunset], got %+v", dbTags)
 	}
 
-	// Move via context menu -> modal select Beta -> Move button.
+	// Move via context menu -> modal searchable list -> select Beta -> Move.
 	if err := tt.RightClick("photo.jpg"); err != nil {
 		t.Fatalf("menu for move: %v", err)
 	}
@@ -1005,12 +1005,50 @@ func TestUIDetailViewWritableAndReadOnly(t *testing.T) {
 	if !tt.HasText("Move to album") {
 		t.Fatalf("expected move modal, texts: %q", tt.Texts())
 	}
-	if err := tt.Click("Select destination album…"); err != nil {
-		t.Fatalf("open move destination select: %v (texts %q)", err, tt.Texts())
+	// Destination list is inline + scrollable (no popup select to open).
+	if err := tt.Click("Beta (0 items)"); err != nil {
+		// try again after a frame
+		tt.Frame()
+		if err := tt.Click("Beta (0 items)"); err != nil {
+			t.Fatalf("select Beta in move modal list: %v (texts %q)", err, tt.Texts())
+		}
+	}
+	// Debounced search: typing does not filter until the pause elapses.
+	if err := tt.Click("Search albums"); err != nil {
+		t.Fatalf("focus move search: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Type("zzz")
+	tt.Frame()
+	if !tt.HasText("Beta (0 items)") {
+		t.Fatalf("filter applied before debounce elapsed, texts: %q", tt.Texts())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("No matching albums") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("debounced filter never applied, texts: %q", tt.Texts())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Cancel and reopen: search resets, Beta selectable, then Move.
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("cancel move modal: %v (texts %q)", err, tt.Texts())
+	}
+	if err := tt.RightClick("photo.jpg"); err != nil {
+		t.Fatalf("reopen menu for move: %v", err)
+	}
+	if err := tt.Click("Move to…"); err != nil {
+		t.Fatalf("reopen Move to: %v", err)
 	}
 	tt.Frame()
+	if !tt.HasText("Beta (0 items)") {
+		t.Fatalf("expected Beta back after search reset, texts: %q", tt.Texts())
+	}
 	if err := tt.Click("Beta (0 items)"); err != nil {
-		t.Fatalf("choose Beta in move modal: %v (texts %q)", err, tt.Texts())
+		t.Fatalf("select Beta after reset: %v (texts %q)", err, tt.Texts())
 	}
 	tt.Frame()
 	if err := tt.Click("Move"); err != nil {

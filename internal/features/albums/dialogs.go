@@ -323,6 +323,10 @@ func (c *Controller) buildTagsDialog(ctx *ui.Context, snap Snapshot) {
 	})
 }
 
+// moveListMaxRows caps rendered destination rows (the rest are reachable
+// by refining the debounced search).
+const moveListMaxRows = 150
+
 func (c *Controller) buildMoveDialog(ctx *ui.Context, snap Snapshot) {
 	t := ctx.Theme()
 
@@ -362,46 +366,66 @@ func (c *Controller) buildMoveDialog(ctx *ui.Context, snap Snapshot) {
 
 			c.mu.RLock()
 			targetID := c.moveTargetID
+			applied := c.moveSearchApplied
 			c.mu.RUnlock()
-			targetLabel := "Select destination album…"
-			for _, dest := range destinations {
-				if dest.Album.ID == targetID {
-					targetLabel = dest.Album.Name
-					break
-				}
-			}
-			if targetLabel == "Select destination album…" {
-				targetID = 0
-			}
+
+			// Debounced search + bounded scrollable list: the previous
+			// Select popup could not scroll through hundreds of albums.
+			// Typing schedules an apply after a pause (see
+			// scheduleMoveSearchDebounce); the list filters on the
+			// applied term only.
+			c.mu.Lock()
+			searchPtr := &c.moveSearch
+			c.mu.Unlock()
 
 			ui.Column(ctx).FillWidth().Gap(6).Children(func() {
 				components.Text(ctx, "Destination album").FontSize(12).FontWeight(600).TextColor(t.Text)
+
+				ctx.Key("move-search")
+				ui.Box(ctx).FillWidth().Children(func() {
+					components.TextBox(ctx, searchPtr, components.TextBoxOptions{
+						LeadingIcon: lucide.Search(),
+					}).FillWidth().Placeholder("Search albums…").Label("Search albums")
+				})
+				c.scheduleMoveSearchDebounce()
+
 				if len(destinations) == 0 {
 					components.Text(ctx, "No other albums are available.").
 						FontSize(12).
 						TextColor(t.TextMuted)
 				} else {
-					ctx.Key("move-target-select")
-					ui.Box(ctx).FillWidth().Children(func() {
-						sel := components.Select(ctx, &targetID)
-						sel.Trigger.FillWidth().Label("Destination album").Disabled(snap.ReadOnly).Children(func() {
-							components.Text(ctx, targetLabel).SingleLine().Ellipsis("…")
+					matches := filterSummaries(destinations, applied)
+					ctx.Key("move-album-list")
+					ui.Box(ctx).FillWidth().Height(280).Radius(8).Background(t.Background).Border(1, t.Border).Clip().Children(func() {
+						components.ScrollView(ctx, components.ScrollViewOptions{}).Fill().Children(func() {
+							ui.Column(ctx).FillWidth().Gap(2).Padding(6).Children(func() {
+								if len(matches) == 0 {
+									components.Text(ctx, "No matching albums").FontSize(12).TextColor(t.TextMuted).Padding(8)
+								}
+								shown := min(len(matches), moveListMaxRows)
+								for _, dest := range matches[:shown] {
+									dest := dest
+									label := fmt.Sprintf("%s (%s)", dest.Album.Name, formatItemCount(dest.ItemCount))
+									variant := components.ButtonGhost
+									if dest.Album.ID == targetID {
+										variant = components.ButtonPrimary
+									}
+									btn := components.Button(ctx, label, variant).FillWidth().SingleLine()
+									btn.OnClick(func() {
+										c.mu.Lock()
+										c.moveTargetID = dest.Album.ID
+										c.mu.Unlock()
+										c.emitChange()
+									})
+								}
+								if len(matches) > shown {
+									components.Text(ctx, fmt.Sprintf("… and %d more — refine your search", len(matches)-shown)).
+										FontSize(11).
+										TextColor(t.TextMuted).
+										Padding(8, 8, 2, 8)
+								}
+							})
 						})
-						sel.Popup(func(panel ui.Element) {
-							panel.MinWidth(240)
-							for _, dest := range destinations {
-								dest := dest
-								item := sel.Item(dest.Album.ID)
-								item.Children(func() {
-									components.Text(ctx, fmt.Sprintf("%s (%s)", dest.Album.Name, formatItemCount(dest.ItemCount))).SingleLine()
-								})
-							}
-						})
-						if sel.Trigger.Changed() {
-							c.mu.Lock()
-							c.moveTargetID = targetID
-							c.mu.Unlock()
-						}
 					})
 				}
 			})
