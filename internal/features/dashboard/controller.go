@@ -28,6 +28,7 @@ type Controller struct {
 	OnRefresh    func()
 	OnDisconnect func()
 	OnDiscover   func()
+	OnOpenItem   func(item domain.MediaItem, items []domain.MediaItem)
 }
 
 // NewController creates an empty dashboard controller.

@@ -78,6 +78,23 @@ func extractEXIF(path string, meta *domain.MediaMetadata) {
 	if tag, err := x.Get(exif.Model); err == nil {
 		meta.CameraModel = strings.Trim(strings.TrimSpace(tag.String()), `"`)
 	}
+	if tag, err := x.Get(exif.LensModel); err == nil {
+		meta.LensModel = strings.Trim(strings.TrimSpace(tag.String()), `"`)
+	}
+	if tag, err := x.Get(exif.FocalLength); err == nil {
+		if r, err := tag.Rat(0); err == nil {
+			if v, _ := r.Float64(); v > 0 {
+				meta.FocalLength = v
+			}
+		}
+	}
+	if tag, err := x.Get(exif.FNumber); err == nil {
+		if r, err := tag.Rat(0); err == nil {
+			if v, _ := r.Float64(); v > 0 {
+				meta.Aperture = v
+			}
+		}
+	}
 	if tag, err := x.Get(exif.ISOSpeedRatings); err == nil {
 		if v, err := tag.Int(0); err == nil {
 			meta.ISO = v

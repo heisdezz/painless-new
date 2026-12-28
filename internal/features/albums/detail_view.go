@@ -216,7 +216,7 @@ func (c *Controller) buildMemberRow(ctx *ui.Context, snap Snapshot, member domai
 						ui.Box(ctx).Shrink(0).Children(func() {
 							openBtn := components.Button(ctx, "Open", components.ButtonGhost)
 							openBtn.OnClick(func() {
-								openItem(member)
+								openItem(member, snap.Media)
 							})
 						})
 					}

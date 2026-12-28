@@ -65,7 +65,7 @@ type Controller struct {
 	OnNotify       func(text, toastType string)
 	OnStateChanged func()
 	OnMediaChanged func()
-	OnOpenItem     func(item domain.MediaItem)
+	OnOpenItem     func(item domain.MediaItem, items []domain.MediaItem)
 }
 
 // Snapshot is an immutable copy of album controller state for rendering and tests.

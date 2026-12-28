@@ -79,7 +79,7 @@ type Controller struct {
 	OnNotify       func(text, toastType string)
 	OnStateChanged func()
 	OnMediaChanged func()
-	OnOpen         func(item domain.MediaItem)
+	OnOpen         func(item domain.MediaItem, items []domain.MediaItem)
 	OnDiscover     func()
 }
 
@@ -605,9 +605,10 @@ func (c *Controller) openAt(i int) {
 		return
 	}
 	item := c.items[i]
+	items := slices.Clone(c.items)
 	onOpen := c.OnOpen
 	c.mu.RUnlock()
-	onOpen(item)
+	onOpen(item, items)
 }
 
 func (c *Controller) isSelected(id int64) bool {

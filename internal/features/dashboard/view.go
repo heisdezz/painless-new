@@ -110,7 +110,7 @@ func (c *Controller) View(ctx *ui.Context, topInset float32) {
 				}
 			})
 
-			recentStrip(ctx, stats)
+			recentStrip(ctx, stats, c.OnOpenItem)
 			recentAlbumsStrip(ctx, stats)
 		})
 	})
@@ -145,7 +145,7 @@ func statCard(ctx *ui.Context, label, value, sub string) {
 	})
 }
 
-func recentStrip(ctx *ui.Context, stats domain.LibraryStats) {
+func recentStrip(ctx *ui.Context, stats domain.LibraryStats, onOpen func(item domain.MediaItem, items []domain.MediaItem)) {
 	if len(stats.Recent) == 0 {
 		return
 	}
@@ -162,6 +162,12 @@ func recentStrip(ctx *ui.Context, stats domain.LibraryStats) {
 				})
 				components.Badge(ctx, string(m.Kind()), components.BadgeOptions{Tone: components.BadgeNeutral})
 				components.Text(ctx, format.Bytes(uint64(max(m.FileSize, 0)))).FontSize(11).TextColor(t.TextMuted)
+				if onOpen != nil {
+					item := m
+					items := stats.Recent
+					openBtn := components.IconButton(ctx, lucide.Eye(), "Open "+item.Name(), components.IconButtonPlain)
+					openBtn.OnClick(func() { onOpen(item, items) })
+				}
 			})
 		}
 	})

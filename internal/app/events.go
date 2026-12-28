@@ -16,6 +16,8 @@ const (
 	EventDiscoverChanged    EventKind = "discover_changed"
 	EventCatalogChanged     EventKind = "catalog_changed"
 	EventAlbumsChanged      EventKind = "albums_changed"
+	EventMediaChanged       EventKind = "media_changed"
+	EventViewerChanged      EventKind = "viewer_changed"
 	EventToast              EventKind = "toast"
 )
 

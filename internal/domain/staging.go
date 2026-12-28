@@ -68,6 +68,9 @@ type MediaMetadata struct {
 	Height          int        `json:"height,omitempty"`
 	CameraMake      string     `json:"camera_make,omitempty"`
 	CameraModel     string     `json:"camera_model,omitempty"`
+	LensModel       string     `json:"lens_model,omitempty"`
+	FocalLength     float64    `json:"focal_length,omitempty"`
+	Aperture        float64    `json:"aperture,omitempty"`
 	ExposureTime    string     `json:"exposure_time,omitempty"`
 	ISO             int        `json:"iso,omitempty"`
 	DateTaken       *time.Time `json:"date_taken,omitempty"`

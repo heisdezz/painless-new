@@ -14,6 +14,7 @@ type State struct {
 	drives      []domain.DriveInfo
 	activeDrive *domain.DriveInfo
 	screen      domain.Screen
+	prevScreen  domain.Screen
 	appearance  mygo.ThemeSource
 	refreshing  bool
 }
@@ -23,6 +24,7 @@ type Snapshot struct {
 	Drives      []domain.DriveInfo
 	ActiveDrive *domain.DriveInfo
 	Screen      domain.Screen
+	PrevScreen  domain.Screen
 	Appearance  mygo.ThemeSource
 	Refreshing  bool
 }
@@ -65,6 +67,7 @@ func (s *Store) Snapshot() Snapshot {
 		Drives:      drivesCopy,
 		ActiveDrive: activeCopy,
 		Screen:      s.state.screen,
+		PrevScreen:  s.state.prevScreen,
 		Appearance:  s.state.appearance,
 		Refreshing:  s.state.refreshing,
 	}
@@ -133,6 +136,9 @@ func (s *Store) Navigate(screen domain.Screen) {
 	if s.state.screen == screen {
 		s.state.mu.Unlock()
 		return
+	}
+	if screen == domain.ScreenViewer && s.state.screen != domain.ScreenViewer {
+		s.state.prevScreen = s.state.screen
 	}
 	s.state.screen = screen
 	s.state.mu.Unlock()

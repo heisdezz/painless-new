@@ -19,9 +19,7 @@ func (a *App) initAlbums() {
 			a.store.Bus().Publish(Event{Kind: EventAlbumsChanged})
 		}
 	}
-	a.albums.OnOpenItem = func(_ domain.MediaItem) {
-		a.store.Navigate(domain.ScreenViewer)
-	}
+	a.albums.OnOpenItem = a.openViewer
 }
 
 func (a *App) attachAlbums(opened domain.DriveInfo) {

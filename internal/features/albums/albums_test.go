@@ -902,7 +902,7 @@ func TestUIDetailViewWritableAndReadOnly(t *testing.T) {
 	}
 
 	var openedItem domain.MediaItem
-	env.ctrl.OnOpenItem = func(item domain.MediaItem) {
+	env.ctrl.OnOpenItem = func(item domain.MediaItem, _ []domain.MediaItem) {
 		openedItem = item
 	}
 	env.attach(t)

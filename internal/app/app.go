@@ -19,6 +19,7 @@ import (
 	"painless-new/internal/features/dashboard"
 	"painless-new/internal/features/discover"
 	"painless-new/internal/features/drives"
+	"painless-new/internal/features/viewer"
 	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/lib/format"
 	"painless-new/internal/ui/components/emptystate"
@@ -36,6 +37,7 @@ type App struct {
 	discover  *discover.Controller
 	catalog   *catalog.Controller
 	albums    *albums.Controller
+	viewer    *viewer.Controller
 	shell     *sidebar.Shell
 
 	ctx    context.Context
@@ -62,6 +64,7 @@ func New(opts Options) *App {
 		dashboard: dashboard.NewController(),
 		discover:  discover.NewController(),
 		catalog:   catalog.NewController(),
+		viewer:    viewer.NewController(),
 		ctx:       ctx,
 		cancel:    cancel,
 	}
@@ -80,8 +83,26 @@ func New(opts Options) *App {
 	}
 	a.catalog.OnNotify = a.store.Notify
 	a.catalog.OnStateChanged = func() { a.store.Bus().Publish(Event{Kind: EventCatalogChanged}) }
-	a.catalog.OnOpen = func(_ domain.MediaItem) { a.store.Navigate(domain.ScreenViewer) }
+	a.catalog.OnOpen = a.openViewer
 	a.catalog.OnDiscover = func() { a.store.Navigate(domain.ScreenDiscover) }
+	a.viewer.OnNotify = a.store.Notify
+	a.viewer.OnStateChanged = func() { a.store.Bus().Publish(Event{Kind: EventViewerChanged}) }
+	a.viewer.OnMediaChanged = func() {
+		if active := a.session.Active(); active != nil {
+			a.RefreshDashboardData(*active)
+			a.catalog.Refresh()
+			a.albums.Refresh()
+		}
+		a.store.Bus().Publish(Event{Kind: EventMediaChanged})
+	}
+	a.viewer.OnExit = a.navigateBackFromViewer
+	a.viewer.OnRescan = func() { a.store.Navigate(domain.ScreenDiscover) }
+	a.viewer.OnInspectorChanged = func(open bool) {
+		if a.shell != nil {
+			a.shell.SetRightExpanded(open)
+		}
+	}
+	a.dashboard.OnOpenItem = a.openViewer
 	a.initAlbums()
 	a.discover.OnConfigSaved = func(cfg driveconfig.Settings) {
 		a.session.UpdateConfig(cfg)
@@ -101,22 +122,28 @@ func Open() *App {
 	mygo.Theme.SetSource(a.store.Snapshot().Appearance)
 
 	a.shell = sidebar.NewShell(sidebar.ShellOptions{
-		Title:        "Painless",
-		Width:        1080,
-		Height:       760,
-		MinWidth:     820,
-		MinHeight:    740,
-		StateKey:     "main",
-		LeftWidth:    240,
-		LeftMinWidth: 196,
-		LeftMaxWidth: 320,
-		Theme:        theme.Painless,
-		Left:         a.buildSidebar,
-		LeftToolbar:  a.buildSidebarToolbar,
-		ContentTitle: a.buildContentTitle,
-		Content:      a.buildContent,
+		Title:         "Painless",
+		Width:         1080,
+		Height:        760,
+		MinWidth:      820,
+		MinHeight:     740,
+		StateKey:      "main",
+		LeftWidth:     240,
+		LeftMinWidth:  196,
+		LeftMaxWidth:  320,
+		Theme:         theme.Painless,
+		Left:          a.buildSidebar,
+		LeftToolbar:   a.buildSidebarToolbar,
+		ContentTitle:  a.buildContentTitle,
+		Content:       a.buildContent,
+		Right:         a.buildRight,
+		RightHeader:   a.buildRightHeader,
+		RightWidth:    300,
+		RightMinWidth: 240,
+		RightMaxWidth: 420,
 	})
 
+	a.syncInspectorShell()
 	win := a.shell.Window()
 	a.discover.DirectoryPicker = func(title, defaultPath string) (string, error) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -145,6 +172,9 @@ func Open() *App {
 			a.toastMu.Lock()
 			a.pendingToasts = append(a.pendingToasts, *evt.Toast)
 			a.toastMu.Unlock()
+		}
+		if evt.Kind == EventScreenChanged {
+			a.syncInspectorShell()
 		}
 		if win != nil {
 			win.Update(func() {})
@@ -175,6 +205,9 @@ func (a *App) Discover() *discover.Controller { return a.discover }
 // Catalog returns the media catalog controller.
 func (a *App) Catalog() *catalog.Controller { return a.catalog }
 
+// Viewer returns the media viewer controller.
+func (a *App) Viewer() *viewer.Controller { return a.viewer }
+
 // Shell returns the Onevra sidebar shell (nil in headless test mode).
 func (a *App) Shell() *sidebar.Shell { return a.shell }
 
@@ -191,6 +224,9 @@ func (a *App) Close() {
 	}
 	if a.catalog != nil {
 		a.catalog.CancelAndWait()
+	}
+	if a.viewer != nil {
+		a.viewer.CancelAndWait()
 	}
 	if a.albums != nil {
 		a.albums.CancelAndWait()
@@ -226,8 +262,10 @@ func (a *App) attachSession(opened domain.DriveInfo) {
 	a.session.OnClose(a.discover.CancelAndWait)
 	a.session.OnClose(a.catalog.CancelAndWait)
 	a.session.OnClose(a.albums.CancelAndWait)
+	a.session.OnClose(a.viewer.CancelAndWait)
 	a.discover.Attach(&opened, a.session.DB(), a.session.Config())
 	a.catalog.Attach(&opened, a.session.DB(), a.session.Config())
+	a.viewer.Attach(&opened, a.session.DB(), a.session.Config(), a.catalog.Throttler())
 	a.attachAlbums(opened)
 	a.store.SetActiveDrive(opened)
 	a.RefreshDashboardData(opened)
@@ -300,6 +338,7 @@ func (a *App) DisconnectDrive() {
 	a.session.Close()
 	a.discover.Attach(nil, nil, a.session.Config())
 	a.catalog.Attach(nil, nil, a.session.Config())
+	a.viewer.Attach(nil, nil, a.session.Config(), nil)
 	a.detachAlbums()
 	a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 	a.store.ClearActiveDrive()
@@ -343,6 +382,7 @@ func (a *App) handleDrivesUpdate(list []domain.DriveInfo, events []domain.DriveE
 				a.session.Close()
 				a.discover.Attach(nil, nil, a.session.Config())
 				a.catalog.Attach(nil, nil, a.session.Config())
+				a.viewer.Attach(nil, nil, a.session.Config(), nil)
 				a.detachAlbums()
 				a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 				a.store.ClearActiveDrive()
@@ -382,6 +422,14 @@ func (a *App) View(c *ui.Context) {
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).FillHeight().Children(func() {
 			a.buildContent(c)
 		})
+		if a.store.Snapshot().Screen == domain.ScreenViewer && a.viewer.InspectorOpen() {
+			if w, _ := c.Size(); w >= viewer.NarrowCollapseWidth {
+				ui.Box(c).FillHeight().Width(1).Background(t.Border)
+				ui.Column(c).Width(300).FillHeight().Shrink(0).Children(func() {
+					a.viewer.InspectorView(c)
+				})
+			}
+		}
 	})
 }
 
@@ -409,7 +457,7 @@ func (a *App) buildSidebar(c *ui.Context) {
 							s := s
 							c.Key(string(s))
 							item := components.SidebarItem(c, s.Label(), screenIcon(s)(), snap.Screen == s)
-							item.OnClick(func() { a.store.Navigate(s) })
+							item.OnClick(func() { a.navigateTo(s) })
 						}
 					})
 
@@ -446,7 +494,7 @@ func (a *App) buildSidebar(c *ui.Context) {
 					components.SidebarSection(c, "System", func() {
 						c.Key("settings")
 						item := components.SidebarItem(c, domain.ScreenSettings.Label(), lucide.Settings(), snap.Screen == domain.ScreenSettings)
-						item.OnClick(func() { a.store.Navigate(domain.ScreenSettings) })
+						item.OnClick(func() { a.navigateTo(domain.ScreenSettings) })
 					})
 				})
 			})
@@ -481,6 +529,9 @@ func (a *App) buildSidebarToolbar(c *ui.Context) {
 
 func (a *App) buildContentTitle(c *ui.Context) {
 	snap := a.store.Snapshot()
+	if snap.Screen == domain.ScreenViewer {
+		return
+	}
 	t := c.Theme()
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -539,6 +590,19 @@ func (a *App) buildContent(c *ui.Context) {
 		}
 		a.albums.View(c, topInset)
 
+	case domain.ScreenViewer:
+		if snap.ActiveDrive == nil {
+			emptystate.EmptyState(c, emptystate.Options{
+				Icon:        lucide.HardDrive,
+				Title:       "No drive selected",
+				Description: "Select a drive from Home to access your portable media library.",
+				ActionLabel: "Choose Drive",
+				OnAction:    func() { a.store.Navigate(domain.ScreenDashboard) },
+			})
+			return
+		}
+		a.viewer.View(c, topInset)
+
 	case domain.ScreenDiscover:
 		a.discover.View(c, topInset)
 
@@ -570,6 +634,53 @@ func (a *App) buildContent(c *ui.Context) {
 			OnAction:    func() { a.store.Navigate(domain.ScreenDashboard) },
 		})
 	}
+}
+
+// openViewer opens item in the transient viewer screen.
+func (a *App) openViewer(item domain.MediaItem, seq []domain.MediaItem) {
+	a.viewer.Open(item, seq)
+	if a.store.Snapshot().Screen != domain.ScreenViewer {
+		a.store.Navigate(domain.ScreenViewer)
+	}
+	a.syncInspectorShell()
+}
+
+// navigateBackFromViewer restores the pre-viewer screen.
+func (a *App) navigateBackFromViewer() {
+	prev := a.store.Snapshot().PrevScreen
+	if !prev.Valid() || prev == domain.ScreenViewer {
+		prev = domain.ScreenDashboard
+	}
+	a.store.Navigate(prev)
+	a.syncInspectorShell()
+}
+
+// navigateTo leaves the viewer (stopping playback) when switching screens.
+func (a *App) navigateTo(screen domain.Screen) {
+	if a.store.Snapshot().Screen == domain.ScreenViewer && screen != domain.ScreenViewer {
+		a.viewer.CloseQuiet()
+	}
+	a.store.Navigate(screen)
+	a.syncInspectorShell()
+}
+
+func (a *App) syncInspectorShell() {
+	if a.shell == nil {
+		return
+	}
+	open := a.store.Snapshot().Screen == domain.ScreenViewer && a.viewer.InspectorOpen()
+	a.shell.SetRightExpanded(open)
+}
+
+func (a *App) buildRight(c *ui.Context) {
+	if a.store.Snapshot().Screen != domain.ScreenViewer || !a.viewer.HasItem() {
+		return
+	}
+	a.viewer.InspectorView(c)
+}
+
+func (a *App) buildRightHeader(c *ui.Context) {
+	components.Text(c, "Inspector").FontSize(13).FontWeight(600)
 }
 
 func screenIcon(s domain.Screen) func() *ui.SVG {
