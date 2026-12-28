@@ -2,7 +2,7 @@
 
 Living map of how users and system processes move through Painless from launching the app and plugging in a drive to organizing, viewing, backing up, and safely disconnecting. Updated incrementally as each vertical slice ships.
 
-- **Last updated:** 2026-12-27
+- **Last updated:** 2026-12-28
 - **Tracker:** [Implementation Status](../implementation/status.md)
 
 ## End-to-End Map
