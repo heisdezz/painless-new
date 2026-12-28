@@ -19,7 +19,7 @@ Adds the token-authenticated LAN HTTP server that exposes the active drive to a 
 - `internal/storage/migrations/v5.sql` — adds `updated_at`, `idx_media_updated_id`, narrowed `media_items_au` FTS5 update trigger, insert/update timestamp triggers, and `deleted_media` tombstone table + delete trigger.
 - `internal/storage/sync_query.go` — `MediaSyncQuery`, `MediaSyncPage`, `EncodeSyncCursor`/`DecodeSyncCursor`, and keyset-paginated `MediaRepo.SyncMediaPage`.
 - `internal/features/mobilesync/token.go` — `EnsureToken` (32-byte hex token, auto-generated when empty).
-- `internal/features/mobilesync/qr.go` — `PairingURL(port, token)` (LAN address via `LANAddress`, token query param) and `GeneratePairingQR` (PNG via `github.com/skip2/go-qrcode`).
+- `internal/features/mobilesync/qr.go` — `PairingURL(port, token)` (HTTP LAN URL), `PairingURI(port, token)` (`painless://pair?url=http://<lan-ip>:<port>&token=<token>` deep link for QR scanning), and `GeneratePairingQR` (PNG via `github.com/skip2/go-qrcode`).
 - `internal/app/mobile_store.go` — `mobileStore` adapter over the active `storage.DB` (`AlbumRepo.List`, `MediaRepo.CatalogList`, `MediaRepo.SyncMediaPage`).
 
 ### State & Controller

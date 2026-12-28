@@ -82,7 +82,7 @@ func (c *Controller) mobileCategory(snap Snapshot) components.SettingsCategory {
 					{
 						ID:          "pairing-qr",
 						Title:       "Show pairing QR",
-						Description: "Display the pairing QR (LAN URL + token) and the pairing token.",
+						Description: "Display the painless:// pairing QR and pairing token.",
 						Keywords:    []string{"qr", "pairing", "scan", "mobile"},
 						Build: func(ctx *ui.Context) {
 							components.Button(ctx, "Show pairing QR", components.ButtonSecondary).OnClick(c.ShowPairingQR)

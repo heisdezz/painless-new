@@ -2,6 +2,7 @@ package mobilesync
 
 import (
 	"net"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -41,8 +42,34 @@ func TestLANAddress(t *testing.T) {
 	}
 }
 
+func TestPairingURI(t *testing.T) {
+	raw := PairingURI(51790, "tok-123")
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse PairingURI %q: %v", raw, err)
+	}
+	if u.Scheme != PairingScheme || u.Host != "pair" {
+		t.Fatalf("unexpected scheme/host in %q", raw)
+	}
+	baseURL := u.Query().Get("url")
+	if !strings.HasPrefix(baseURL, "http://") || !strings.HasSuffix(baseURL, ":51790") {
+		t.Fatalf("unexpected url param %q in %q", baseURL, raw)
+	}
+	if got := u.Query().Get("token"); got != "tok-123" {
+		t.Fatalf("token param = %q, want tok-123", got)
+	}
+
+	noTok, err := url.Parse(PairingURI(51790, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noTok.Query().Has("token") {
+		t.Fatalf("PairingURI without token must omit token param: %q", noTok.String())
+	}
+}
+
 func TestGeneratePairingQR(t *testing.T) {
-	png, err := GeneratePairingQR(PairingURL(51790, "tok"))
+	png, err := GeneratePairingQR(PairingURI(51790, "tok"))
 	if err != nil {
 		t.Fatal(err)
 	}
