@@ -22,6 +22,9 @@ const (
 	allTagsChoice   = "All tags"
 	maxThumbEntries = 1024
 	queryTimeout    = 15 * time.Second
+	// searchDebounceDelay is how long typing must pause before the
+	// catalog search filter applies and reloads.
+	searchDebounceDelay = 300 * time.Millisecond
 
 	kindTabAll       = 0
 	kindTabImages    = 1
@@ -66,7 +69,10 @@ type Controller struct {
 	gridState       components.GridState
 	selection       ui.Selection[any]
 	cursor          int
-	search          string
+	search          string // TextBox draft (UI thread)
+	appliedSearch   string // debounced term actually used in queries
+	searchSeen      string // last draft the debounce was scheduled for
+	searchGen       uint64
 	kindTab         int
 	tagChoice       string
 	sortChoice      string
@@ -176,6 +182,9 @@ func (c *Controller) Attach(drive *domain.DriveInfo, db *storage.DB, cfg driveco
 	c.selection.Clear()
 	c.cursor = -1
 	c.search = ""
+	c.appliedSearch = ""
+	c.searchSeen = ""
+	c.searchGen++
 	c.kindTab = kindTabAll
 	c.tagChoice = allTagsChoice
 	c.sortChoice = sortChoiceFromConfig(cfg.DefaultSort)
@@ -208,6 +217,7 @@ func (c *Controller) CancelAndWait() {
 	c.mu.Lock()
 	c.gen++
 	c.thumbGen++
+	c.searchGen++
 	ts := c.thumbs
 	c.thumbs = nil
 	c.mu.Unlock()
@@ -343,6 +353,9 @@ func (c *Controller) Reload() {
 func (c *Controller) ClearFilters() {
 	c.mu.Lock()
 	c.search = ""
+	c.appliedSearch = ""
+	c.searchSeen = ""
+	c.searchGen++
 	c.kindTab = kindTabAll
 	c.tagChoice = allTagsChoice
 	c.page = 1
@@ -517,7 +530,39 @@ func (c *Controller) syncSelection() {
 	}
 }
 
+// scheduleSearchDebounce notices a new search draft (called from View via
+// checkFilterChange, UI thread) and, after a pause with no further edits,
+// applies it and requests a redraw — which then reloads via the normal
+// sig-diff path. Superseded timers are generation-guarded.
+func (c *Controller) scheduleSearchDebounce() {
+	c.mu.Lock()
+	if c.search == c.searchSeen {
+		c.mu.Unlock()
+		return
+	}
+	c.searchSeen = c.search
+	c.searchGen++
+	gen := c.searchGen
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		time.Sleep(searchDebounceDelay)
+		c.mu.Lock()
+		current := c.searchGen == gen
+		if current {
+			c.appliedSearch = c.search
+		}
+		c.mu.Unlock()
+		if current {
+			c.emitChange()
+		}
+	}()
+}
+
 func (c *Controller) checkFilterChange() {
+	c.scheduleSearchDebounce()
 	c.mu.Lock()
 	_, sig := c.filterQueryLocked()
 	filterChanged := sig != c.appliedSig
@@ -666,7 +711,7 @@ func (c *Controller) selectedIDsForItemsLocked() []int64 {
 }
 
 func (c *Controller) filterQueryLocked() (storage.CatalogQuery, string) {
-	search := strings.TrimSpace(c.search)
+	search := strings.TrimSpace(c.appliedSearch)
 	filter := storage.CatalogFilterAll
 	switch c.kindTab {
 	case kindTabImages:

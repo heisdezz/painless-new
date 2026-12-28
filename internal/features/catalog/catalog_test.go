@@ -332,6 +332,7 @@ func TestCatalogEmptyStates(t *testing.T) {
 
 	ctrl.mu.Lock()
 	ctrl.search = "zzznomatch"
+	ctrl.appliedSearch = "zzznomatch" // simulate the debounce having elapsed
 	ctrl.mu.Unlock()
 	ctrl.Reload()
 
@@ -520,5 +521,64 @@ func TestCatalogPagination(t *testing.T) {
 	waitFor(t, "clamp after unfavoriting last item on page 2", func() bool {
 		s := ctrl.Snapshot()
 		return !s.Loading && s.Page == 1 && s.Total == 60 && len(s.Items) == 60
+	})
+}
+
+func TestCatalogSearchDebounceAppliesAfterPause(t *testing.T) {
+	drive := t.TempDir()
+	db, err := storage.Open(drive, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := storage.NewMediaRepo(db).InsertBatch(context.Background(), []domain.MediaItem{
+		{FileHash: "hash-a", OriginalRelativePath: "photos/alpha.jpg", CurrentRelativePath: "photos/alpha.jpg", FileSize: 128, MIMEType: "image/jpeg"},
+		{FileHash: "hash-b", OriginalRelativePath: "photos/beta.jpg", CurrentRelativePath: "photos/beta.jpg", FileSize: 128, MIMEType: "image/jpeg"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	drv := domain.DriveInfo{ID: drive, Name: "DebounceDrive", Path: drive, Type: domain.DriveTypeExternal}
+	ctrl := NewController()
+	defer ctrl.CancelAndWait()
+	ctrl.Attach(&drv, db, driveconfig.Defaults())
+	waitFor(t, "initial load", func() bool {
+		snap := ctrl.Snapshot()
+		return !snap.Loading && len(snap.Items) == 2
+	})
+
+	// Typing only changes the draft; checkFilterChange schedules the
+	// debounce but must not reload with the new term yet.
+	ctrl.mu.Lock()
+	ctrl.search = "alpha"
+	ctrl.mu.Unlock()
+	ctrl.checkFilterChange()
+	ctrl.mu.RLock()
+	applied := ctrl.appliedSearch
+	ctrl.mu.RUnlock()
+	if applied != "" {
+		t.Fatalf("search applied immediately (%q); want debounced", applied)
+	}
+	if snap := ctrl.Snapshot(); len(snap.Items) != 2 {
+		t.Fatalf("items filtered before debounce elapsed: %d", len(snap.Items))
+	}
+
+	// After the pause the term applies; the next checkFilterChange (as in
+	// the app's redraw-after-emitChange View pass) reloads with it.
+	waitFor(t, "debounced search applied", func() bool {
+		ctrl.mu.RLock()
+		defer ctrl.mu.RUnlock()
+		return ctrl.appliedSearch == "alpha"
+	})
+	ctrl.checkFilterChange()
+	waitFor(t, "filtered reload", func() bool {
+		snap := ctrl.Snapshot()
+		return !snap.Loading && len(snap.Items) == 1 && snap.Items[0].Name() == "alpha.jpg"
+	})
+
+	// ClearFilters applies immediately and cancels any pending debounce.
+	ctrl.ClearFilters()
+	waitFor(t, "cleared reload", func() bool {
+		snap := ctrl.Snapshot()
+		return !snap.Loading && len(snap.Items) == 2
 	})
 }
