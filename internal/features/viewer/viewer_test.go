@@ -516,3 +516,38 @@ func TestRapidScrubDiscardsStaleDecode(t *testing.T) {
 	}
 	e.ctrl.CancelAndWait()
 }
+
+func TestLoadingOverlayIsCentered(t *testing.T) {
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		ui.Box(c).Fill().Background(stageBlack).Label("StageBox").Children(func() {
+			loadingOverlay(c)
+		})
+	}, 400, 300)
+	tt.Frame()
+	stage, ok := tt.Find("StageBox")
+	if !ok {
+		t.Fatalf("stage not found, texts %q", tt.Texts())
+	}
+	spin, ok := tt.Find("Loading video")
+	if !ok {
+		t.Fatalf("spinner not found, texts %q", tt.Texts())
+	}
+	scx, scy := spin.X+spin.W/2, spin.Y+spin.H/2
+	ccx, ccy := stage.X+stage.W/2, stage.Y+stage.H/2
+	if diff := scx - ccx; diff < -2 || diff > 2 {
+		t.Fatalf("spinner center X %v, stage center X %v (off by %v)", scx, ccx, diff)
+	}
+	// The spinner+label column is centered as a group: its midpoint
+	// (spinner top to label bottom) must sit at the stage center, not
+	// just the spinner itself (it sits above center by half the label).
+	lbl, ok := tt.Find("Loading…")
+	if !ok {
+		t.Fatalf("loading label not found, texts %q", tt.Texts())
+	}
+	groupCY := (spin.Y + lbl.Y + lbl.H) / 2
+	if diff := groupCY - ccy; diff < -2 || diff > 2 {
+		t.Fatalf("spinner group center Y %v, stage center Y %v (off by %v)", groupCY, ccy, diff)
+	}
+	_ = scy
+}

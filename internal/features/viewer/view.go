@@ -122,9 +122,7 @@ func (c *Controller) buildStage(ctx *ui.Context, snap Snapshot) {
 			}
 			_ = vid
 			if player.Buffering() || !player.Ready() {
-				ui.Box(ctx).Absolute().Center().Children(func() {
-					components.Spinner(ctx, components.SpinnerRing).Label("Loading video")
-				})
+				loadingOverlay(ctx)
 			}
 		})
 	case domain.MediaKindImage:
@@ -143,6 +141,19 @@ func (c *Controller) buildStage(ctx *ui.Context, snap Snapshot) {
 	default:
 		centerText(ctx, "Unsupported media type")
 	}
+}
+
+// loadingOverlay centers a spinner + label over the stage while a video
+// loads its first frame. It must Fill the (absolute) stage area for
+// Center to center within the stage — an Absolute box without Fill sizes
+// to its content and pins to the stage's top-left corner.
+func loadingOverlay(ctx *ui.Context) {
+	ui.Box(ctx).Absolute().Fill().Center().PassThrough().Children(func() {
+		ui.Column(ctx).AlignItems(ui.Center).Gap(10).Children(func() {
+			components.Spinner(ctx, components.SpinnerRing).Label("Loading video")
+			components.Text(ctx, "Loading…").FontSize(13).TextColor(ui.RGB(255, 255, 255))
+		})
+	})
 }
 
 // zoomed reports whether the stage is away from fit.
