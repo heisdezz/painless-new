@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"painless-new/internal/domain"
+	"painless-new/internal/features/palette"
 	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/storage"
 )
@@ -570,5 +571,193 @@ func TestAppChangeAlbumLocationLoadsExistingOrCreatesEmptyDB(t *testing.T) {
 	}
 	if saved, err := driveconfig.Load(dir); err != nil || saved.AlbumLocation != driveconfig.DefaultAlbumLocation {
 		t.Fatalf("after failed switch saved album_location = %q (err=%v), want %q", saved.AlbumLocation, err, driveconfig.DefaultAlbumLocation)
+	}
+}
+
+func TestAppCommandPaletteAndGlobalShortcuts(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(dir, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	album, err := storage.NewAlbumRepo(db).Create(context.Background(), domain.Album{
+		Name:         "Road Trip",
+		RelativePath: "albums/road-trip",
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	inserted, err := storage.NewMediaRepo(db).InsertBatch(context.Background(), []domain.MediaItem{
+		{
+			FileHash:             "hash-road",
+			OriginalRelativePath: "albums/road-trip/beach.jpg",
+			CurrentRelativePath:  "albums/road-trip/beach.jpg",
+			FileSize:             1024,
+			MIMEType:             "image/jpeg",
+			AlbumID:              &album.ID,
+		},
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	drv := domain.DriveInfo{
+		ID:             dir,
+		Name:           "PaletteDrive",
+		Type:           domain.DriveTypeExternal,
+		Path:           dir,
+		FileSystem:     "exfat",
+		TotalBytes:     50 * 1024 * 1024 * 1024,
+		FreeBytes:      20 * 1024 * 1024 * 1024,
+		UsedPercentage: 60,
+		HasLibrary:     true,
+	}
+	a := New(Options{Detector: stubDetector{list: []domain.DriveInfo{drv}}})
+	defer a.Close()
+
+	albChanged := make(chan struct{}, 4)
+	unsub := a.Store().Bus().Subscribe(func(evt Event) {
+		if evt.Kind == EventAlbumsChanged {
+			select {
+			case albChanged <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsub()
+
+	if _, err := a.monitor.RefreshNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.SelectDrive(drv)
+
+	// Wait for album summary to index so the palette includes "Road Trip".
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for {
+		snap := a.Albums().Snapshot()
+		if !snap.Loading && len(snap.Summaries) == 1 {
+			break
+		}
+		select {
+		case <-albChanged:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for album summary, snap=%+v", snap)
+		}
+	}
+
+	tt := ui.NewTester(a.View, 1024, 760)
+
+	// Global navigation shortcuts: Cmd/Ctrl+2/3/4/,/1
+	tt.Key(ui.Cmd, ui.Key2)
+	if got := a.Store().Snapshot().Screen; got != domain.ScreenCatalog {
+		t.Fatalf("Cmd+2 screen = %v, want Catalog", got)
+	}
+	tt.Key(ui.Cmd, ui.Key3)
+	if got := a.Store().Snapshot().Screen; got != domain.ScreenAlbums {
+		t.Fatalf("Cmd+3 screen = %v, want Albums", got)
+	}
+	tt.Key(ui.Cmd, ui.Key4)
+	if got := a.Store().Snapshot().Screen; got != domain.ScreenDiscover {
+		t.Fatalf("Cmd+4 screen = %v, want Discover", got)
+	}
+	tt.Key(ui.Cmd, ui.KeyComma)
+	if got := a.Store().Snapshot().Screen; got != domain.ScreenSettings {
+		t.Fatalf("Cmd+, screen = %v, want Settings", got)
+	}
+	tt.Key(ui.Cmd, ui.Key1)
+	if got := a.Store().Snapshot().Screen; got != domain.ScreenDashboard {
+		t.Fatalf("Cmd+1 screen = %v, want Dashboard", got)
+	}
+
+	// Open palette with Cmd/Ctrl+K and toggle closed with Cmd/Ctrl+K.
+	tt.Key(ui.Cmd, ui.KeyK)
+	if !a.Palette().IsOpen() {
+		t.Fatal("expected palette open after Cmd+K")
+	}
+	if !tt.HasText("Navigation") || !tt.HasText("Toggle Theme") {
+		t.Fatalf("expected groups and quick actions in palette, texts: %q", tt.Texts())
+	}
+	tt.Key(ui.Cmd, ui.KeyK)
+	if a.Palette().IsOpen() {
+		t.Fatal("expected palette closed after second Cmd+K")
+	}
+
+	// Sidebar toolbar search button opens palette.
+	if err := tt.Click("Command Palette (" + palette.ShortcutLabel("K") + ")"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Palette().IsOpen() {
+		t.Fatal("expected palette open after toolbar button click")
+	}
+
+	// Search and activate Toggle Theme.
+	tt.Type("toggle theme")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := a.Store().Snapshot().Appearance; got != mygo.ThemeDark {
+		t.Fatalf("appearance after Toggle Theme = %v, want Dark", got)
+	}
+
+	// Jump straight to an album via palette.
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Type("road trip")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := a.Store().Snapshot().Screen; got != domain.ScreenAlbums {
+		t.Fatalf("screen after album jump = %v, want Albums", got)
+	}
+	if got := a.Albums().Snapshot().SelectedAlbum; got == nil || got.ID != album.ID {
+		deadline2 := time.NewTimer(2 * time.Second)
+		defer deadline2.Stop()
+		for {
+			if sel := a.Albums().Snapshot().SelectedAlbum; sel != nil && sel.ID == album.ID {
+				break
+			}
+			select {
+			case <-albChanged:
+			case <-deadline2.C:
+				t.Fatalf("timed out waiting for album %d detail load", album.ID)
+			}
+		}
+	}
+
+	// Open viewer: first Escape closes Command Palette without exiting viewer; second Escape exits viewer.
+	a.openViewer(inserted[0], inserted)
+	tt.Frame()
+	if a.Store().Snapshot().Screen != domain.ScreenViewer {
+		t.Fatalf("expected ScreenViewer, got %v", a.Store().Snapshot().Screen)
+	}
+	tt.Key(ui.Cmd, ui.KeyK)
+	if !a.Palette().IsOpen() {
+		t.Fatal("expected palette open over viewer")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.Palette().IsOpen() {
+		t.Fatal("expected Escape to close palette")
+	}
+	if a.Store().Snapshot().Screen != domain.ScreenViewer {
+		t.Fatalf("expected Escape to keep viewer open while closing palette, got %v", a.Store().Snapshot().Screen)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.Store().Snapshot().Screen == domain.ScreenViewer {
+		t.Fatal("expected second Escape to exit viewer")
+	}
+
+	// Disconnect Drive quick action via palette.
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Type("disconnect")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.Session().Active() != nil {
+		t.Fatal("expected active session cleared after Disconnect Drive command")
 	}
 }

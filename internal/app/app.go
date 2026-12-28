@@ -19,6 +19,7 @@ import (
 	"painless-new/internal/features/dashboard"
 	"painless-new/internal/features/discover"
 	"painless-new/internal/features/drives"
+	"painless-new/internal/features/palette"
 	"painless-new/internal/features/viewer"
 	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/lib/format"
@@ -38,6 +39,7 @@ type App struct {
 	catalog   *catalog.Controller
 	albums    *albums.Controller
 	viewer    *viewer.Controller
+	palette   *palette.Controller
 	shell     *sidebar.Shell
 
 	ctx    context.Context
@@ -104,6 +106,7 @@ func New(opts Options) *App {
 	}
 	a.dashboard.OnOpenItem = a.openViewer
 	a.initAlbums()
+	a.initPalette()
 	a.discover.OnConfigSaved = func(cfg driveconfig.Settings) {
 		a.session.UpdateConfig(cfg)
 		if active := a.session.Active(); active != nil {
@@ -230,6 +233,9 @@ func (a *App) Close() {
 	}
 	if a.albums != nil {
 		a.albums.CancelAndWait()
+	}
+	if a.palette != nil {
+		a.palette.Release()
 	}
 	if a.session != nil {
 		a.session.Close()
@@ -361,7 +367,9 @@ func (a *App) RefreshDrives() {
 // CycleAppearance cycles system → dark → light and updates MyGo's native theme source.
 func (a *App) CycleAppearance() {
 	next := a.store.CycleAppearance()
-	mygo.Theme.SetSource(next)
+	if a.shell != nil {
+		mygo.Theme.SetSource(next)
+	}
 }
 
 func (a *App) handleDrivesUpdate(list []domain.DriveInfo, events []domain.DriveEvent) {
@@ -514,6 +522,9 @@ func (a *App) buildSidebarToolbar(c *ui.Context) {
 			themeBtn := components.IconButton(c, appearanceIcon(snap.Appearance)(), appearanceLabel(snap.Appearance), components.IconButtonPlain)
 			themeBtn.OnClick(a.CycleAppearance)
 
+			cmdBtn := components.IconButton(c, lucide.Search(), "Command Palette ("+palette.ShortcutLabel("K")+")", components.IconButtonPlain)
+			cmdBtn.OnClick(a.palette.Open)
+
 			ui.Spacer(c)
 
 			countLabel := fmt.Sprintf("%d drives", len(snap.Drives))
@@ -549,7 +560,12 @@ func (a *App) buildContent(c *ui.Context) {
 	a.drainToasts(c)
 	snap := a.store.Snapshot()
 	topInset := sidebar.HeaderHeight(c)
+	a.registerGlobalShortcuts(c)
+	a.buildScreen(c, snap, topInset)
+	a.palette.View(c)
+}
 
+func (a *App) buildScreen(c *ui.Context, snap Snapshot, topInset float32) {
 	switch snap.Screen {
 	case domain.ScreenDashboard:
 		if snap.ActiveDrive == nil {
