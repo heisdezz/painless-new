@@ -192,6 +192,37 @@ func (r *MediaRepo) Count(ctx context.Context) (int64, error) {
 	return n, err
 }
 
+// ScanIndex preloads known file hashes (-> current_relative_path) and
+// indexed paths (-> file_size) in a single query so scans avoid per-file
+// SQLite lookups and skip unchanged already-cataloged files.
+func (r *MediaRepo) ScanIndex(ctx context.Context) (hashes map[string]string, pathSizes map[string]int64, err error) {
+	hashes = make(map[string]string)
+	pathSizes = make(map[string]int64)
+	if r == nil || r.db == nil {
+		return hashes, pathSizes, nil
+	}
+	rows, err := r.db.QueryContext(ctx, "SELECT file_hash, current_relative_path, file_size FROM media_items")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var hash, relPath string
+		var size int64
+		if err := rows.Scan(&hash, &relPath, &size); err != nil {
+			return nil, nil, err
+		}
+		if hash != "" {
+			hashes[hash] = relPath
+		}
+		if relPath != "" {
+			pathSizes[relPath] = size
+		}
+	}
+	return hashes, pathSizes, rows.Err()
+}
+
 // UpdatePath updates current_relative_path for id.
 func (r *MediaRepo) UpdatePath(ctx context.Context, id int64, newRelPath string) error {
 	if r == nil || r.db == nil {

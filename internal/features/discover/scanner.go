@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -56,6 +57,12 @@ type DuplicateMatch struct {
 type MediaCatalog interface {
 	InsertBatch(ctx context.Context, items []domain.MediaItem) ([]domain.MediaItem, error)
 	GetByHash(ctx context.Context, hash string) (domain.MediaItem, error)
+}
+
+// MediaIndexProvider is optionally implemented by MediaCatalog to preload
+// existing hashes and (path -> file_size) entries in a single query before walking.
+type MediaIndexProvider interface {
+	ScanIndex(ctx context.Context) (hashes map[string]string, pathSizes map[string]int64, err error)
 }
 
 // AlbumCatalog is the optional storage contract for mapping parent folders to albums.
@@ -201,11 +208,21 @@ func (s *Scanner) Scan(parentCtx context.Context, cfg ScanConfig) (ScanProgress,
 
 	workers := cfg.WorkerCount
 	if workers <= 0 {
-		workers = max(2, runtime.NumCPU())
+		// Cap default concurrency so USB/SD/HDD external drives aren't thrashed by too many parallel seeks.
+		workers = min(4, max(2, runtime.NumCPU()))
 	}
 	batchSize := cfg.BatchSize
 	if batchSize <= 0 {
 		batchSize = 200
+	}
+
+	var knownHashes map[string]string
+	var knownPaths map[string]int64
+	if idx, ok := cfg.Media.(MediaIndexProvider); ok {
+		if h, ps, idxErr := idx.ScanIndex(parentCtx); idxErr == nil {
+			knownHashes = h
+			knownPaths = ps
+		}
 	}
 
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -256,7 +273,7 @@ func (s *Scanner) Scan(parentCtx context.Context, cfg ScanConfig) (ScanProgress,
 				if err := s.waitIfPaused(ctx); err != nil {
 					return
 				}
-				res := s.processFile(ctx, cfg, driveAbs, scanRoot, job)
+				res := s.processFile(ctx, cfg, driveAbs, scanRoot, job, knownHashes)
 				select {
 				case results <- res:
 				case <-ctx.Done():
@@ -302,12 +319,18 @@ func (s *Scanner) Scan(parentCtx context.Context, cfg ScanConfig) (ScanProgress,
 		if ShouldIgnoreFile(relSlash, cfg.IgnorePatterns) {
 			return nil
 		}
+		if !HasMediaExtension(p) {
+			return nil
+		}
 		info, infoErr := d.Info()
 		if infoErr != nil {
 			s.recordError()
 			return nil
 		}
 		s.recordChecked(relSlash)
+		if existingSize, ok := knownPaths[relSlash]; ok && existingSize == info.Size() {
+			return nil
+		}
 		select {
 		case jobs <- scanJob{absPath: p, relPath: relSlash, size: info.Size()}:
 		case <-ctx.Done():
@@ -350,16 +373,36 @@ func (s *Scanner) Scan(parentCtx context.Context, cfg ScanConfig) (ScanProgress,
 	return snap, finalErr
 }
 
-func (s *Scanner) processFile(ctx context.Context, cfg ScanConfig, driveAbs, scanRoot string, job scanJob) scanResult {
-	mimeType, ok := DetectMediaMIME(job.absPath)
+func (s *Scanner) processFile(ctx context.Context, cfg ScanConfig, driveAbs, scanRoot string, job scanJob, knownHashes map[string]string) scanResult {
+	ext := strings.ToLower(filepath.Ext(job.absPath))
+	fallback, ok := mediaExtensions[ext]
 	if !ok {
 		return scanResult{}
 	}
-	hash, err := ComputeFullSHA256(job.absPath)
+	f, err := os.Open(job.absPath)
 	if err != nil {
 		return scanResult{err: err}
 	}
-	if cfg.Media != nil {
+	defer func() { _ = f.Close() }()
+
+	mimeType := detectMIMEFromFile(f, fallback)
+	hash, err := hashFile(f, job.size)
+	if err != nil {
+		return scanResult{err: err}
+	}
+	if knownHashes != nil {
+		if existingPath, exists := knownHashes[hash]; exists {
+			return scanResult{
+				dup: &DuplicateMatch{
+					SourceRelPath:   job.relPath,
+					ExistingRelPath: existingPath,
+					FileHash:        hash,
+					FileSize:        job.size,
+					MIMEType:        mimeType,
+				},
+			}
+		}
+	} else if cfg.Media != nil {
 		if existing, err := cfg.Media.GetByHash(ctx, hash); err == nil {
 			return scanResult{
 				dup: &DuplicateMatch{
@@ -372,7 +415,7 @@ func (s *Scanner) processFile(ctx context.Context, cfg ScanConfig, driveAbs, sca
 			}
 		}
 	}
-	_, durSec, metaJSON := ExtractMetadata(job.absPath, mimeType)
+	_, durSec, metaJSON := extractMetadataFromFile(f, job.size, mimeType)
 
 	var albumID *int64
 	if cfg.Albums != nil && cfg.IncludeAlbums {

@@ -166,6 +166,41 @@ func TestScannerIndexesDeduplicatesAndExcludesAlbums(t *testing.T) {
 	if err != nil || len(albums) != 1 || albums[0].Name != "Trip" {
 		t.Fatalf("expected Trip album, got %+v (err=%v)", albums, err)
 	}
+
+	// Re-scanning skips already-indexed a.png and b.png; only the unindexed duplicate a_dup.png is reported.
+	res3, err := sc.Scan(context.Background(), ScanConfig{
+		DriveRoot:      drive,
+		AlbumsRelDir:   "albums",
+		IgnorePatterns: []string{"temp"},
+		Media:          storage.NewMediaRepo(db),
+		Albums:         storage.NewAlbumRepo(db),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res3.Inserted != 0 || res3.Duplicates != 1 {
+		t.Fatalf("expected only unindexed a_dup.png reported on rescan, got inserted=%d duplicates=%d", res3.Inserted, res3.Duplicates)
+	}
+
+	// Adding a duplicate copy at a new path is still detected via preloaded knownHashes,
+	// while non-media files are skipped before stat/open.
+	writeTestPNG(t, filepath.Join(drive, "DCIM", "b_copy.png"), color.RGBA{G: 200, A: 255})
+	if err := os.WriteFile(filepath.Join(drive, "DCIM", "readme.txt"), []byte("ignore me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res4, err := sc.Scan(context.Background(), ScanConfig{
+		DriveRoot:      drive,
+		AlbumsRelDir:   "albums",
+		IgnorePatterns: []string{"temp"},
+		Media:          storage.NewMediaRepo(db),
+		Albums:         storage.NewAlbumRepo(db),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res4.Inserted != 0 || res4.Duplicates != 2 || res4.Errors != 0 {
+		t.Fatalf("expected 2 duplicates (a_dup.png + b_copy.png) with 0 errors, got %+v", res4)
+	}
 }
 
 func TestScannerCancelWhilePaused(t *testing.T) {

@@ -42,6 +42,14 @@ var mediaExtensions = map[string]string{
 	".wma":  "audio/x-ms-wma",
 }
 
+// HasMediaExtension reports whether path has a supported media file extension.
+// Allows the directory walker to skip unrelated files without calling stat/open.
+func HasMediaExtension(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	_, ok := mediaExtensions[ext]
+	return ok
+}
+
 // DetectMediaMIME checks whether path has a supported media extension and
 // confirms its MIME type via magic-byte sniffing (falling back to the
 // extension mapping if magic bytes are inconclusive).
@@ -57,20 +65,24 @@ func DetectMediaMIME(path string) (string, bool) {
 	}
 	defer func() { _ = f.Close() }()
 
-	header := make([]byte, 8192)
-	n, err := f.Read(header)
+	return detectMIMEFromFile(f, fallback), true
+}
+
+func detectMIMEFromFile(f *os.File, fallback string) string {
+	var header [8192]byte
+	n, err := f.Read(header[:])
 	if err != nil && err != io.EOF {
-		return fallback, true
+		return fallback
 	}
 	buf := header[:n]
 	if kind, err := filetype.Match(buf); err == nil && kind != filetype.Unknown {
 		mime := kind.MIME.Value
 		if strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "video/") || strings.HasPrefix(mime, "audio/") {
-			return mime, true
+			return mime
 		}
 	}
 	if filetype.IsImage(buf) || filetype.IsVideo(buf) || filetype.IsAudio(buf) {
-		return fallback, true
+		return fallback
 	}
-	return fallback, true
+	return fallback
 }

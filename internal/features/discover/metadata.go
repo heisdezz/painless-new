@@ -20,20 +20,43 @@ import (
 // container duration in pure Go. All decode errors are ignored gracefully so
 // corrupt or partial metadata never blocks indexing.
 func ExtractMetadata(path, mimeType string) (domain.MediaMetadata, *int, string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return domain.MediaMetadata{}, nil, "{}"
+	}
+	defer func() { _ = f.Close() }()
+
+	var fileSize int64
+	if info, statErr := f.Stat(); statErr == nil {
+		fileSize = info.Size()
+	}
+	return extractMetadataFromFile(f, fileSize, mimeType)
+}
+
+func extractMetadataFromFile(f *os.File, fileSize int64, mimeType string) (domain.MediaMetadata, *int, string) {
 	var meta domain.MediaMetadata
 	var durSec *int
 
 	switch {
 	case strings.HasPrefix(mimeType, "image/"):
-		extractImageDimensions(path, &meta)
+		if _, err := f.Seek(0, io.SeekStart); err == nil {
+			if cfg, _, err := image.DecodeConfig(f); err == nil {
+				meta.Width = cfg.Width
+				meta.Height = cfg.Height
+			}
+		}
 		if strings.Contains(mimeType, "jpeg") || strings.Contains(mimeType, "tiff") {
-			extractEXIF(path, &meta)
+			if _, err := f.Seek(0, io.SeekStart); err == nil {
+				decodeEXIFFromReader(f, &meta)
+			}
 		}
 	case strings.HasPrefix(mimeType, "video/"):
-		if secs, ok := extractMP4Duration(path); ok && secs > 0 {
-			meta.DurationSeconds = &secs
-			v := int(secs)
-			durSec = &v
+		if fileSize > 0 {
+			if secs, ok := extractMP4DurationFromFile(f, fileSize); ok && secs > 0 {
+				meta.DurationSeconds = &secs
+				v := int(secs)
+				durSec = &v
+			}
 		}
 	}
 
@@ -44,27 +67,8 @@ func ExtractMetadata(path, mimeType string) (domain.MediaMetadata, *int, string)
 	return meta, durSec, string(raw)
 }
 
-func extractImageDimensions(path string, meta *domain.MediaMetadata) {
-	f, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-
-	if cfg, _, err := image.DecodeConfig(f); err == nil {
-		meta.Width = cfg.Width
-		meta.Height = cfg.Height
-	}
-}
-
-func extractEXIF(path string, meta *domain.MediaMetadata) {
-	f, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-
-	x, err := exif.Decode(f)
+func decodeEXIFFromReader(r io.Reader, meta *domain.MediaMetadata) {
+	x, err := exif.Decode(r)
 	if err != nil {
 		return
 	}
@@ -122,8 +126,10 @@ func extractMP4Duration(path string) (float64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	fileSize := info.Size()
+	return extractMP4DurationFromFile(f, info.Size())
+}
 
+func extractMP4DurationFromFile(f *os.File, fileSize int64) (float64, bool) {
 	var hdr [16]byte
 	for pos := int64(0); pos+8 <= fileSize; {
 		if _, err := f.Seek(pos, io.SeekStart); err != nil {
