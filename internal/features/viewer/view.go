@@ -24,6 +24,9 @@ func (c *Controller) View(ctx *ui.Context, topInset float32) {
 	ctx.OnWindowShortcut(0, ui.KeyRight, c.Next)
 	ctx.OnWindowShortcut(0, ui.KeyEscape, c.CloseViewer)
 	ctx.OnWindowShortcut(0, ui.KeyI, c.ToggleInspector)
+	ctx.OnWindowShortcut(0, ui.KeyEqual, c.ZoomIn)
+	ctx.OnWindowShortcut(0, ui.KeyMinus, c.ZoomOut)
+	ctx.OnWindowShortcut(0, ui.Key0, c.ResetZoom)
 	ctx.OnWindowShortcut(0, ui.KeySpace, func() {
 		if snap.Player != nil {
 			c.TogglePlay()
@@ -68,6 +71,18 @@ func (c *Controller) buildTopBar(ctx *ui.Context, snap Snapshot, topInset float3
 			fav := components.IconButton(ctx, lucide.Heart(), favLabel, components.IconButtonPlain)
 			fav.OnClick(c.ToggleFavorite)
 		}
+		zoomOut := components.IconButton(ctx, lucide.ZoomOut(), "Zoom out", components.IconButtonPlain)
+		zoomOut.Disabled(snap.Zoom.Scale <= 1)
+		zoomOut.OnClick(c.ZoomOut)
+		if snap.Zoom.Scale > 1 {
+			components.Text(ctx, fmt.Sprintf("%d%%", int(snap.Zoom.Scale*100+0.5))).FontSize(12).TextColor(ui.RGB(255, 255, 255)).Shrink(0)
+		}
+		zoomIn := components.IconButton(ctx, lucide.ZoomIn(), "Zoom in", components.IconButtonPlain)
+		zoomIn.Disabled(snap.Zoom.Scale >= 8)
+		zoomIn.OnClick(c.ZoomIn)
+		reset := components.IconButton(ctx, lucide.Maximize(), "Reset view", components.IconButtonPlain)
+		reset.Disabled(snap.Zoom.Scale <= 1 && snap.Zoom.PanX == 0 && snap.Zoom.PanY == 0)
+		reset.OnClick(c.ResetZoom)
 		insp := components.IconButton(ctx, lucide.PanelRight(), "Toggle inspector", components.IconButtonPlain)
 		insp.OnClick(c.ToggleInspector)
 		closeBtn := components.IconButton(ctx, lucide.X(), "Close viewer", components.IconButtonPlain)
@@ -96,53 +111,76 @@ func (c *Controller) buildStage(ctx *ui.Context, snap Snapshot) {
 	}
 	switch snap.Item.Kind() {
 	case domain.MediaKindVideo:
-		if snap.Player != nil {
-			if snap.Player.Buffering() || !snap.Player.Ready() {
-				ui.Box(ctx).Fill().Children(func() {
-					ui.Video(ctx, snap.Player).Fill().Fit(ui.Contain)
-					ui.Box(ctx).Absolute().Center().Children(func() {
-						components.Spinner(ctx, components.SpinnerRing).Label("Loading video")
-					})
-				})
-				return
-			}
-			ui.Video(ctx, snap.Player).Label("Video stage").Fill().Fit(ui.Contain)
+		if snap.Player == nil {
+			centerText(ctx, "Loading…")
 			return
 		}
-		centerText(ctx, "Loading…")
+		player := snap.Player
+		c.zoomableStage(ctx, snap, "Video stage", func() {
+			vid := ui.Video(ctx, player).Fill().Fit(ui.Contain)
+			if zoomed(snap.Zoom) {
+				vid = vid.Transform(zoomTransform(snap.Zoom))
+			}
+			_ = vid
+			if player.Buffering() || !player.Ready() {
+				ui.Box(ctx).Absolute().Center().Children(func() {
+					components.Spinner(ctx, components.SpinnerRing).Label("Loading video")
+				})
+			}
+		})
 	case domain.MediaKindImage:
 		if snap.Image == nil {
 			centerText(ctx, "Loading…")
 			return
 		}
-		ctx.Key("viewer-stage")
-		stage := ui.Box(ctx).Fill().Background(stageBlack).Clip().Label("Photo stage")
-		stage.Children(func() {
-			imgEl := ui.Image(ctx, snap.Image).Fill().Fit(ui.Contain)
-			if snap.Zoom.Scale != 1 || snap.Zoom.PanX != 0 || snap.Zoom.PanY != 0 {
-				s := float32(snap.Zoom.Scale)
-				imgEl = imgEl.Transform(ui.Translation(snap.Zoom.PanX, snap.Zoom.PanY).Then(ui.Scaling(s, s)))
+		img := snap.Image
+		c.zoomableStage(ctx, snap, "Photo stage", func() {
+			im := ui.Image(ctx, img).Fill().Fit(ui.Contain)
+			if zoomed(snap.Zoom) {
+				im = im.Transform(zoomTransform(snap.Zoom))
 			}
-			_ = imgEl
+			_ = im
 		})
-		c.nav.Handle(ctx, stage, func(ev gesture.Event) {
-			c.ApplyGesture(ev)
-		}, func(ev ui.InputEvent) bool {
-			return false
-		})
-		if stage.DoubleClicked() {
-			c.mu.Lock()
-			c.zoom = ZoomState{Scale: 1}
-			c.mu.Unlock()
-			c.emitChange()
-		}
-		if dx, dy, held := stage.Dragged(); held {
-			c.mu.Lock()
-			c.zoom.PanBy(dx, dy)
-			c.mu.Unlock()
-		}
 	default:
 		centerText(ctx, "Unsupported media type")
+	}
+}
+
+// zoomed reports whether the stage is away from fit.
+func zoomed(z ZoomState) bool { return z.Scale != 1 || z.PanX != 0 || z.PanY != 0 }
+
+// zoomTransform maps retained zoom state to a visual transform: scale
+// around the stage center first, then translate by the pan offset, so
+// screen = scale*point + pan. The zero transform means fit (identity).
+func zoomTransform(z ZoomState) ui.Transform {
+	if z.Scale == 1 && z.PanX == 0 && z.PanY == 0 {
+		return ui.Transform{}
+	}
+	s := float32(z.Scale)
+	if s == 0 {
+		s = 1
+	}
+	return ui.Scaling(s, s).Then(ui.Translation(z.PanX, z.PanY))
+}
+
+// zoomableStage renders a clipped black stage box whose content (photo or
+// video) gets wheel/pinch zoom, touchpad pan, drag pan, and double-click
+// reset. It captures the painted stage size so gesture zoom anchors at the
+// cursor.
+func (c *Controller) zoomableStage(ctx *ui.Context, snap Snapshot, label string, fill func()) {
+	ctx.Key("viewer-stage-" + label)
+	stage := ui.Box(ctx).Fill().Background(stageBlack).Clip().Label(label)
+	stage.Draw(func(_ *ui.Painter, r ui.Rect) {
+		c.mu.Lock()
+		c.stageW, c.stageH = r.W, r.H
+		c.mu.Unlock()
+	})
+	c.nav.Handle(ctx, stage, func(ev gesture.Event) {
+		c.ApplyGesture(ev)
+	}, c.handleStagePointer)
+	stage.Children(fill)
+	if stage.DoubleClicked() {
+		c.ResetZoom()
 	}
 }
 

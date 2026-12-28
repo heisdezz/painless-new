@@ -86,15 +86,29 @@ type ZoomState struct {
 // Reset returns to fit (scale 1, no pan).
 func (z *ZoomState) Reset() { z.Scale, z.PanX, z.PanY = 1, 0, 0 }
 
-// Apply folds a gesture navigation event into the zoom state.
-func (z *ZoomState) Apply(ev gesture.Event) {
+// Apply folds a gesture navigation event into the zoom state, zooming
+// around the stage center.
+func (z *ZoomState) Apply(ev gesture.Event) { z.ApplySized(ev, 0, 0) }
+
+// ApplySized folds a gesture event given the stage size in DIPs, keeping
+// the media point under the gesture cursor stationary while zooming.
+// A zero size falls back to zooming around the center.
+func (z *ZoomState) ApplySized(ev gesture.Event, stageW, stageH float32) {
 	if z.Scale < minZoom {
 		z.Scale = 1
 	}
 	switch ev.Kind {
 	case gesture.Zoom:
 		if ev.Scale > 0 {
-			z.Scale = clamp(z.Scale*ev.Scale, minZoom, maxZoom)
+			next := clamp(z.Scale*ev.Scale, minZoom, maxZoom)
+			if f := next / z.Scale; f != 1 {
+				rx := float64(ev.X - stageW/2)
+				ry := float64(ev.Y - stageH/2)
+				z.PanX, z.PanY = float32(z.PanX), float32(z.PanY)
+				z.PanX = float32(rx - f*(rx-float64(z.PanX)))
+				z.PanY = float32(ry - f*(ry-float64(z.PanY)))
+			}
+			z.Scale = next
 		}
 	case gesture.Pan:
 		z.PanX += ev.DX

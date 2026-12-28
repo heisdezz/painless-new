@@ -77,6 +77,10 @@ type Controller struct {
 	inspectorOpen bool
 	throttled     bool
 
+	stageW, stageH       float32 // captured from stage paint rect (UI thread)
+	dragActive           bool
+	dragLastX, dragLastY float32
+
 	// Retained transport UI state (UI thread owns slider mutations).
 	seek   float64
 	volume float64
@@ -199,6 +203,7 @@ func (c *Controller) Open(item domain.MediaItem, seq []domain.MediaItem) {
 	c.loading = true
 	c.errText, c.missing = "", ""
 	c.zoom = ZoomState{Scale: 1}
+	c.dragActive = false
 	c.seek = 0
 	it := seq[idx]
 	c.wg.Add(1)
@@ -562,12 +567,70 @@ func (c *Controller) SetVolume(v float64) {
 	}
 }
 
-// ApplyGesture folds a gesture event into retained zoom state.
+// ApplyGesture folds a gesture event into retained zoom state, zooming
+// around the gesture cursor using the last painted stage size.
 func (c *Controller) ApplyGesture(ev gesture.Event) {
 	c.mu.Lock()
-	c.zoom.Apply(ev)
+	c.zoom.ApplySized(ev, c.stageW, c.stageH)
 	c.mu.Unlock()
 	c.emitChange()
+}
+
+// ZoomIn steps zoom in by 25% (clamped). ZoomOut steps back toward fit.
+func (c *Controller) ZoomIn()  { c.ApplyGesture(gesture.Event{Kind: gesture.Zoom, Scale: 1.25}) }
+func (c *Controller) ZoomOut() { c.ApplyGesture(gesture.Event{Kind: gesture.Zoom, Scale: 1 / 1.25}) }
+
+// ResetZoom returns the stage to fit (double-click / Reset view / 0 key).
+func (c *Controller) ResetZoom() {
+	c.mu.Lock()
+	c.zoom.Reset()
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// PanByDrag pans by a drag delta (ignored at fit scale).
+func (c *Controller) PanByDrag(dx, dy float32) {
+	c.mu.Lock()
+	c.zoom.PanBy(dx, dy)
+	c.mu.Unlock()
+	if dx != 0 || dy != 0 {
+		c.emitChange()
+	}
+}
+
+// handleStagePointer tracks primary-button drags on the stage for panning
+// and reports whether the event was consumed. It runs as the gesture
+// Navigation "other" handler, so wheel/pinch/touchpad gestures never reach
+// it. Pointer coordinates are relative to the stage box.
+func (c *Controller) handleStagePointer(ev ui.InputEvent) bool {
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if ev.Button != 0 {
+			return false
+		}
+		c.mu.Lock()
+		c.dragActive = true
+		c.dragLastX, c.dragLastY = ev.X, ev.Y
+		c.mu.Unlock()
+		return false // leave the press unconsumed so clicks/double-clicks still register
+	case ui.InputPointerMove:
+		c.mu.Lock()
+		if !c.dragActive {
+			c.mu.Unlock()
+			return false
+		}
+		dx, dy := ev.X-c.dragLastX, ev.Y-c.dragLastY
+		c.dragLastX, c.dragLastY = ev.X, ev.Y
+		c.mu.Unlock()
+		c.PanByDrag(dx, dy)
+		return true
+	case ui.InputPointerUp:
+		c.mu.Lock()
+		c.dragActive = false
+		c.mu.Unlock()
+		return false
+	}
+	return false
 }
 
 // Snapshot returns a race-safe copy for rendering and tests.
