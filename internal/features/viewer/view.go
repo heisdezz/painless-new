@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
-	"github.com/oneo-me/onevra/source/components/gesture"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 	"painless-new/internal/domain"
 	"painless-new/internal/ui/components/inspectorrail"
@@ -116,10 +115,10 @@ func (c *Controller) buildStage(ctx *ui.Context, snap Snapshot) {
 			return
 		}
 		player := snap.Player
-		c.zoomableStage(ctx, snap, "Video stage", func() {
-			vid := ui.Video(ctx, player).Fill().Fit(ui.Contain)
-			if zoomed(snap.Zoom) {
-				vid = vid.Transform(zoomTransform(snap.Zoom))
+		c.zoomableStage(ctx, snap, "Video stage", func(disp ZoomState) {
+			vid := ui.Video(ctx, player).Fill().Fit(ui.Contain).IgnoreInput(true).TransformOrigin(0, 0)
+			if zoomed(disp) {
+				vid = vid.Transform(zoomTransform(disp))
 			}
 			_ = vid
 			if player.Buffering() || !player.Ready() {
@@ -134,10 +133,10 @@ func (c *Controller) buildStage(ctx *ui.Context, snap Snapshot) {
 			return
 		}
 		img := snap.Image
-		c.zoomableStage(ctx, snap, "Photo stage", func() {
-			im := ui.Image(ctx, img).Fill().Fit(ui.Contain)
-			if zoomed(snap.Zoom) {
-				im = im.Transform(zoomTransform(snap.Zoom))
+		c.zoomableStage(ctx, snap, "Photo stage", func(disp ZoomState) {
+			im := ui.Image(ctx, img).Fill().Fit(ui.Contain).IgnoreInput(true).TransformOrigin(0, 0)
+			if zoomed(disp) {
+				im = im.Transform(zoomTransform(disp))
 			}
 			_ = im
 		})
@@ -163,25 +162,50 @@ func zoomTransform(z ZoomState) ui.Transform {
 	return ui.Scaling(s, s).Then(ui.Translation(z.PanX, z.PanY))
 }
 
-// zoomableStage renders a clipped black stage box whose content (photo or
-// video) gets wheel/pinch zoom, touchpad pan, drag pan, and double-click
-// reset. It captures the painted stage size so gesture zoom anchors at the
-// cursor.
-func (c *Controller) zoomableStage(ctx *ui.Context, snap Snapshot, label string, fill func()) {
+var zoomButtonAnim = ui.Animation{
+	Duration: 160 * time.Millisecond,
+	Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
+}
+
+// zoomableStage renders a clipped black stage: content gets the unified
+// wheel/pinch/touchpad/drag/double-click handler, grab cursors while
+// zoomed, and a display transform that snaps for gesture/drag changes but
+// animates (160ms) for button/key/double-click zooms — matching the
+// reference viewer's smoothness model. Media is TransformOrigin(0,0) so
+// pan + zoom*p anchoring is exact without needing the stage size.
+func (c *Controller) zoomableStage(ctx *ui.Context, snap Snapshot, label string, fill func(ZoomState)) {
 	ctx.Key("viewer-stage-" + label)
-	stage := ui.Box(ctx).Fill().Background(stageBlack).Clip().Label(label)
+	cursor := ui.CursorDefault
+	if snap.Panning {
+		cursor = ui.CursorGrabbing
+	} else if snap.Zoom.Scale > 1 {
+		cursor = ui.CursorGrab
+	}
+	stage := ui.Box(ctx).Fill().Background(stageBlack).Clip().Label(label).Cursor(cursor)
 	stage.Draw(func(_ *ui.Painter, r ui.Rect) {
 		c.mu.Lock()
 		c.stageW, c.stageH = r.W, r.H
 		c.mu.Unlock()
 	})
-	c.nav.Handle(ctx, stage, func(ev gesture.Event) {
-		c.ApplyGesture(ev)
-	}, c.handleStagePointer)
-	stage.Children(fill)
-	if stage.DoubleClicked() {
-		c.ResetZoom()
+	stage.HandleInput(c.handleStageInput)
+
+	disp := snap.Zoom
+	if snap.Zoom.Scale != 1 || snap.Zoom.PanX != 0 || snap.Zoom.PanY != 0 {
+		if c.consumeSnap() {
+			disp.Scale = float64(stage.Jump("viewer-zoom", float32(snap.Zoom.Scale)))
+			disp.PanX = stage.Jump("viewer-panx", snap.Zoom.PanX)
+			disp.PanY = stage.Jump("viewer-pany", snap.Zoom.PanY)
+		} else {
+			disp.Scale = float64(stage.AnimateTo("viewer-zoom", float32(snap.Zoom.Scale), zoomButtonAnim))
+			disp.PanX = stage.AnimateTo("viewer-panx", snap.Zoom.PanX, zoomButtonAnim)
+			disp.PanY = stage.AnimateTo("viewer-pany", snap.Zoom.PanY, zoomButtonAnim)
+		}
+	} else {
+		stage.Jump("viewer-zoom", 1)
+		stage.Jump("viewer-panx", 0)
+		stage.Jump("viewer-pany", 0)
 	}
+	stage.Children(func() { fill(disp) })
 }
 
 func (c *Controller) buildError(ctx *ui.Context, snap Snapshot) {

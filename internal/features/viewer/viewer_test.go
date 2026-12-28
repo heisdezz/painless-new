@@ -194,16 +194,30 @@ func TestLogicHelpers(t *testing.T) {
 	if z.Scale != 1 || z.PanX != 0 {
 		t.Fatalf("reset = %+v", z)
 	}
-	// Zooming at a cursor right of center (100,0 on a 200-wide stage)
-	// keeps that media point stationary: pan moves opposite by (f-1)*rx.
+	// Zooming in at cursor (200,100) (origin top-left model: screen
+	// offset = pan + zoom*p) keeps that picture point stationary:
+	// pan = anchor - new*p = (200,100) - 2*(200,100) = (-200,-100).
 	z2 := ZoomState{Scale: 1}
-	z2.ApplySized(gesture.Event{Kind: gesture.Zoom, Scale: 2, X: 200, Y: 100}, 200, 200)
-	if z2.Scale != 2 || z2.PanX != -100 || z2.PanY != 0 {
-		t.Fatalf("cursor zoom = %+v, want scale2 pan(-100,0)", z2)
+	z2.Apply(gesture.Event{Kind: gesture.Zoom, Scale: 2, X: 200, Y: 100})
+	if z2.Scale != 2 || z2.PanX != -200 || z2.PanY != -100 {
+		t.Fatalf("cursor zoom = %+v, want scale2 pan(-200,-100)", z2)
 	}
 	z2.PanBy(10, 5)
-	if z2.PanX != -90 {
+	if z2.PanX != -190 || z2.PanY != -95 {
 		t.Fatalf("PanBy = %+v", z2)
+	}
+	// Zooming out retraces: pan scales by (new-1)/(old-1) regardless of
+	// cursor, returning exactly to center at 1x (no frame wandering).
+	z2.ZoomAt(37, 91, 0.5)
+	if z2.Scale != 1 || z2.PanX != 0 || z2.PanY != 0 {
+		t.Fatalf("zoom-out retrace = %+v, want fit at origin", z2)
+	}
+	// Partial zoom-out keeps the anchor proportion.
+	z3 := ZoomState{Scale: 1}
+	z3.ZoomAt(100, 100, 3) // pan = (100,100)-3*(100,100) = (-200,-200)
+	z3.ZoomAt(0, 0, 0.5)   // 3 -> 1.5: pan *= (0.5)/(2) = 0.25
+	if z3.Scale != 1.5 || z3.PanX != -50 || z3.PanY != -50 {
+		t.Fatalf("partial retrace = %+v, want scale1.5 pan(-50,-50)", z3)
 	}
 }
 
@@ -252,12 +266,14 @@ func TestImageOpenZoomPanResetAndNavigate(t *testing.T) {
 		t.Fatalf("expected pinch zoom 2, got %+v", s.Zoom)
 	}
 	cx, cy := rect.X+rect.W/2, rect.Y+rect.H/2
+	base := e.ctrl.Snapshot().Zoom
+	tt.Advance(2 * time.Second) // exit the double-click window so Press is a drag, not a 3rd click
 	tt.Press(cx, cy)
 	tt.Move(cx+60, cy+30)
 	tt.Release(cx+60, cy+30)
 	tt.Frame()
-	if s := e.ctrl.Snapshot(); s.Zoom.PanX <= 40 || s.Zoom.PanY <= 20 {
-		t.Fatalf("expected drag pan >(40,20), got %+v", s.Zoom)
+	if s := e.ctrl.Snapshot(); s.Zoom.PanX-base.PanX < 40 || s.Zoom.PanY-base.PanY < 20 {
+		t.Fatalf("expected drag pan delta >(40,20) from %+v, got %+v", base, s.Zoom)
 	}
 	// Zoom buttons + percentage, then keyboard zoom out and reset key.
 	if err := tt.Click("Zoom in"); err != nil {
@@ -331,16 +347,17 @@ func TestVideoAutoplayThrottlerTransportAndExit(t *testing.T) {
 	}
 	tt.Wheel(vrect.X+vrect.W/2, vrect.Y+vrect.H/2, 0, -120)
 	tt.Frame()
-	if s := e.ctrl.Snapshot(); s.Zoom.Scale != 1.5 {
-		t.Fatalf("video wheel zoom = %+v, want 1.5", s.Zoom)
+	if s := e.ctrl.Snapshot(); s.Zoom.Scale != 1.25 {
+		t.Fatalf("video wheel zoom = %+v, want 1.25 (one notch)", s.Zoom)
 	}
 	vcx, vcy := vrect.X+vrect.W/2, vrect.Y+vrect.H/2
+	vbase := e.ctrl.Snapshot().Zoom
 	tt.Press(vcx, vcy)
 	tt.Move(vcx+40, vcy+20)
 	tt.Release(vcx+40, vcy+20)
 	tt.Frame()
-	if s := e.ctrl.Snapshot(); s.Zoom.PanX <= 20 {
-		t.Fatalf("video drag pan = %+v, want PanX>20", s.Zoom)
+	if s := e.ctrl.Snapshot(); s.Zoom.PanX-vbase.PanX < 30 || s.Zoom.PanY-vbase.PanY < 10 {
+		t.Fatalf("video drag pan delta from %+v, got %+v", vbase, s.Zoom)
 	}
 	tt.Key(0, ui.Key0)
 	if s := e.ctrl.Snapshot(); s.Zoom.Scale != 1 || s.Zoom.PanX != 0 {

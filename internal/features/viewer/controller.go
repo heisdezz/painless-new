@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"sync"
@@ -80,6 +81,9 @@ type Controller struct {
 	stageW, stageH       float32 // captured from stage paint rect (UI thread)
 	dragActive           bool
 	dragLastX, dragLastY float32
+	dragPanStartX        float32
+	dragPanStartY        float32
+	snapZoom             bool // next display must jump (gesture/drag), not animate
 
 	// Retained transport UI state (UI thread owns slider mutations).
 	seek   float64
@@ -115,6 +119,7 @@ type Snapshot struct {
 	Player        *ui.VideoPlayer
 	InspectorOpen bool
 	Zoom          ZoomState
+	Panning       bool
 	Seek          float64
 	Volume        float64
 	Muted         bool
@@ -162,6 +167,7 @@ func (c *Controller) Attach(drive *domain.DriveInfo, db *storage.DB, cfg driveco
 	c.volume = 1
 	c.muted = cfg.VideoMuted
 	c.inspectorOpen = true
+	c.snapZoom = true
 	c.mu.Unlock()
 	c.emitChange()
 }
@@ -203,6 +209,8 @@ func (c *Controller) Open(item domain.MediaItem, seq []domain.MediaItem) {
 	c.loading = true
 	c.errText, c.missing = "", ""
 	c.zoom = ZoomState{Scale: 1}
+	c.zoom.Scale = 1
+	c.snapZoom = true
 	c.dragActive = false
 	c.seek = 0
 	it := seq[idx]
@@ -567,68 +575,172 @@ func (c *Controller) SetVolume(v float64) {
 	}
 }
 
-// ApplyGesture folds a gesture event into retained zoom state, zooming
-// around the gesture cursor using the last painted stage size.
+// ApplyGesture folds a gesture navigation event into retained zoom state.
+// Gesture-driven changes snap the display (no animation lag).
 func (c *Controller) ApplyGesture(ev gesture.Event) {
 	c.mu.Lock()
-	c.zoom.ApplySized(ev, c.stageW, c.stageH)
+	before := c.zoom
+	c.zoom.Apply(ev)
+	if c.zoom != before {
+		c.snapZoom = true
+	}
 	c.mu.Unlock()
-	c.emitChange()
-}
-
-// ZoomIn steps zoom in by 25% (clamped). ZoomOut steps back toward fit.
-func (c *Controller) ZoomIn()  { c.ApplyGesture(gesture.Event{Kind: gesture.Zoom, Scale: 1.25}) }
-func (c *Controller) ZoomOut() { c.ApplyGesture(gesture.Event{Kind: gesture.Zoom, Scale: 1 / 1.25}) }
-
-// ResetZoom returns the stage to fit (double-click / Reset view / 0 key).
-func (c *Controller) ResetZoom() {
-	c.mu.Lock()
-	c.zoom.Reset()
-	c.mu.Unlock()
-	c.emitChange()
-}
-
-// PanByDrag pans by a drag delta (ignored at fit scale).
-func (c *Controller) PanByDrag(dx, dy float32) {
-	c.mu.Lock()
-	c.zoom.PanBy(dx, dy)
-	c.mu.Unlock()
-	if dx != 0 || dy != 0 {
+	if before != c.zoom {
 		c.emitChange()
 	}
 }
 
-// handleStagePointer tracks primary-button drags on the stage for panning
-// and reports whether the event was consumed. It runs as the gesture
-// Navigation "other" handler, so wheel/pinch/touchpad gestures never reach
-// it. Pointer coordinates are relative to the stage box.
-func (c *Controller) handleStagePointer(ev ui.InputEvent) bool {
+// zoomAt applies a factor zoom around stage-local (x, y). snap=true makes
+// the next display jump straight to the target (wheel/pinch/drag);
+// snap=false animates toward it (buttons, keys, double-click).
+func (c *Controller) zoomAt(x, y float32, factor float64, snap bool) {
+	c.mu.Lock()
+	before := c.zoom
+	c.zoom.ZoomAt(x, y, factor)
+	if c.zoom != before {
+		c.snapZoom = snap
+	}
+	c.mu.Unlock()
+	if before != c.zoom {
+		c.emitChange()
+	}
+}
+
+// ZoomIn steps zoom in by 25% around the stage center (animated).
+// ZoomOut steps back toward fit along the retrace path.
+func (c *Controller) ZoomIn()  { cx, cy := c.stageCenter(); c.zoomAt(cx, cy, 1.25, false) }
+func (c *Controller) ZoomOut() { cx, cy := c.stageCenter(); c.zoomAt(cx, cy, 1/1.25, false) }
+
+func (c *Controller) stageCenter() (float32, float32) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.stageW > 0 && c.stageH > 0 {
+		return c.stageW / 2, c.stageH / 2
+	}
+	return 320, 240
+}
+
+// ResetZoom returns the stage to fit (animated; double-click toggles, 0).
+func (c *Controller) ResetZoom() {
+	c.mu.Lock()
+	c.zoom.Reset()
+	c.dragActive = false
+	c.snapZoom = false
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// PanByDrag pans by a drag delta in screen space (ignored at fit scale).
+// The picture follows the cursor exactly: pointer moves arrive in stage
+// coordinates, and pan is a screen-space offset in the transform.
+func (c *Controller) PanByDrag(dx, dy float32) {
+	c.mu.Lock()
+	before := c.zoom
+	c.zoom.PanBy(dx, dy)
+	if c.zoom != before {
+		c.snapZoom = true
+	}
+	c.mu.Unlock()
+	if before != c.zoom {
+		c.emitChange()
+	}
+}
+
+// consumeSnap reports and clears the snap flag: the view jumps the display
+// transform to its target instead of animating toward it.
+func (c *Controller) consumeSnap() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	snap := c.snapZoom
+	c.snapZoom = false
+	return snap
+}
+
+// handleStageInput is the stage's unified zoom/pan handler (reference
+// viewer semantics): wheel notch = 1.25x step, touchpad precise scroll =
+// continuous exp(-DY/240) zoom at the cursor, pinch = ev.Scale, sideways
+// wheel = horizontal pan, primary-drag = pan while zoomed, double-click =
+// reset when zoomed else zoom 2x at the cursor. Gesture-driven changes
+// snap the display; everything here returns whether it consumed the event.
+func (c *Controller) handleStageInput(ev ui.InputEvent) bool {
 	switch ev.Kind {
 	case ui.InputPointerDown:
 		if ev.Button != 0 {
 			return false
 		}
+		if ev.Clicks >= 2 {
+			c.mu.RLock()
+			zoomed := c.zoom.Scale > 1.01
+			c.mu.RUnlock()
+			if zoomed {
+				c.ResetZoom()
+			} else {
+				c.zoomAt(ev.X, ev.Y, 2, false)
+			}
+			return true
+		}
+		// Take the press so the stage keeps receiving moves/release even
+		// after the pointer leaves it.
 		c.mu.Lock()
 		c.dragActive = true
 		c.dragLastX, c.dragLastY = ev.X, ev.Y
+		c.dragPanStartX, c.dragPanStartY = c.zoom.PanX, c.zoom.PanY
 		c.mu.Unlock()
-		return false // leave the press unconsumed so clicks/double-clicks still register
+		return true
 	case ui.InputPointerMove:
-		c.mu.Lock()
-		if !c.dragActive {
-			c.mu.Unlock()
+		c.mu.RLock()
+		down := c.dragActive
+		c.mu.RUnlock()
+		if !down || ev.Button != 0 {
 			return false
 		}
+		c.mu.Lock()
 		dx, dy := ev.X-c.dragLastX, ev.Y-c.dragLastY
 		c.dragLastX, c.dragLastY = ev.X, ev.Y
 		c.mu.Unlock()
 		c.PanByDrag(dx, dy)
 		return true
 	case ui.InputPointerUp:
+		c.mu.RLock()
+		down := c.dragActive
+		c.mu.RUnlock()
+		if !down || ev.Button != 0 {
+			return false
+		}
 		c.mu.Lock()
 		c.dragActive = false
+		if ev.Canceled {
+			c.zoom.PanX, c.zoom.PanY = c.dragPanStartX, c.dragPanStartY
+			c.snapZoom = true
+		}
 		c.mu.Unlock()
-		return false
+		c.emitChange()
+		return true
+	case ui.InputZoom:
+		if ev.Scale > 0 {
+			c.zoomAt(ev.X, ev.Y, float64(ev.Scale), true)
+			return true
+		}
+	case ui.InputScroll:
+		if ev.DY == 0 {
+			if ev.DX != 0 {
+				c.PanByDrag(-ev.DX, 0)
+				return true
+			}
+			return false
+		}
+		var factor float64
+		switch {
+		case ev.Precise:
+			// Touchpad: many small continuous deltas -> smooth zoom.
+			factor = math.Exp(-float64(ev.DY) / 240)
+		case ev.DY < 0:
+			factor = 1.25
+		default:
+			factor = 1 / 1.25
+		}
+		c.zoomAt(ev.X, ev.Y, factor, true)
+		return true
 	}
 	return false
 }
@@ -648,6 +760,7 @@ func (c *Controller) Snapshot() Snapshot {
 		Player:        c.player,
 		InspectorOpen: c.inspectorOpen,
 		Zoom:          c.zoom,
+		Panning:       c.dragActive && c.zoom.Scale > 1,
 		Seek:          c.seek,
 		Volume:        c.volume,
 		Muted:         c.muted,
