@@ -237,3 +237,116 @@ func TestAppCatalogNavigationAndLifecycle(t *testing.T) {
 		t.Fatalf("expected catalog detached after DisconnectDrive, got drive=%+v items=%d", snap.Drive, len(snap.Items))
 	}
 }
+
+func TestAppAlbumsNavigationAndLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(dir, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	album, err := storage.NewAlbumRepo(db).Create(context.Background(), domain.Album{
+		Name:         "Summer Trip",
+		RelativePath: "albums/summer-trip",
+		Description:  "Coastal memories",
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_, err = storage.NewMediaRepo(db).InsertBatch(context.Background(), []domain.MediaItem{
+		{
+			FileHash:             "hash-beach",
+			OriginalRelativePath: "albums/summer-trip/beach.jpg",
+			CurrentRelativePath:  "albums/summer-trip/beach.jpg",
+			FileSize:             4096,
+			MIMEType:             "image/jpeg",
+			AlbumID:              &album.ID,
+		},
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := domain.DriveInfo{
+		ID:             dir,
+		Name:           "AlbumsDrive",
+		Type:           domain.DriveTypeExternal,
+		Path:           dir,
+		FileSystem:     "exfat",
+		TotalBytes:     50 * 1024 * 1024 * 1024,
+		FreeBytes:      20 * 1024 * 1024 * 1024,
+		UsedPercentage: 60,
+	}
+	a := New(Options{Detector: stubDetector{list: []domain.DriveInfo{drv}}})
+	defer a.Close()
+
+	changed := make(chan struct{}, 1)
+	unsub := a.Store().Bus().Subscribe(func(evt Event) {
+		if evt.Kind == EventAlbumsChanged {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsub()
+
+	waitAlbumsLoaded := func(stage string) {
+		t.Helper()
+		deadline := time.NewTimer(2 * time.Second)
+		defer deadline.Stop()
+		for {
+			snap := a.Albums().Snapshot()
+			if !snap.Loading && len(snap.Summaries) == 1 {
+				return
+			}
+			select {
+			case <-changed:
+			case <-deadline.C:
+				t.Fatalf("%s: timed out waiting for album summary load, snap=%+v", stage, snap)
+			}
+		}
+	}
+
+	a.SelectDrive(drv)
+	if a.Session().Active() == nil {
+		t.Fatal("expected active session after SelectDrive")
+	}
+
+	tt := ui.NewTester(a.View, 1024, 760)
+	if err := tt.Click("Albums"); err != nil {
+		t.Fatal(err)
+	}
+	if a.Store().Snapshot().Screen != domain.ScreenAlbums {
+		t.Fatalf("expected ScreenAlbums, got %v", a.Store().Snapshot().Screen)
+	}
+
+	waitAlbumsLoaded("initial select")
+
+	tt.Frame()
+	if !tt.HasText("Summer Trip") {
+		t.Fatalf("expected 'Summer Trip' in albums view, texts: %q", tt.Texts())
+	}
+
+	a.DisconnectDrive()
+	snap := a.Albums().Snapshot()
+	if snap.Drive != nil || len(snap.Summaries) != 0 {
+		t.Fatalf("expected albums detached after DisconnectDrive, got drive=%+v summaries=%d", snap.Drive, len(snap.Summaries))
+	}
+
+	// Verify hot-unplug detaches albums and cancels in-flight work cleanly.
+	a.SelectDrive(drv)
+	waitAlbumsLoaded("re-select before unplug")
+
+	a.handleDrivesUpdate(nil, []domain.DriveEvent{
+		{Type: domain.DriveEventUnmounted, Drive: drv},
+	})
+	unplugSnap := a.Albums().Snapshot()
+	if unplugSnap.Drive != nil || len(unplugSnap.Summaries) != 0 {
+		t.Fatalf("expected albums detached after hot-unplug, got drive=%+v summaries=%d", unplugSnap.Drive, len(unplugSnap.Summaries))
+	}
+}
