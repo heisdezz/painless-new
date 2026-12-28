@@ -83,12 +83,17 @@ func (b sessionBackupsBackend) RestoreBackup(path string) error {
 
 func (a *App) initSettings() {
 	a.settings = settings.NewController(settings.Options{
-		Backups:          sessionBackupsBackend{app: a},
-		Logger:           a.logs,
-		OnSaveConfig:     a.saveDriveConfig,
-		OnChangeAlbumDir: a.ChangeAlbumLocation,
-		OnSetAppearance:  a.SetAppearance,
-		OnNotify:         a.store.Notify,
+		Backups:                 sessionBackupsBackend{app: a},
+		Logger:                  a.logs,
+		OnSaveConfig:            a.saveDriveConfig,
+		OnChangeAlbumDir:        a.ChangeAlbumLocation,
+		OnSetAppearance:         a.SetAppearance,
+		OnNotify:                a.store.Notify,
+		OnMobileSyncEnabled:     a.SetMobileSyncEnabled,
+		OnMobileSyncPortChanged: a.SetMobileSyncPort,
+		OnRegenerateToken:       a.RegenerateMobileToken,
+		OnCopyLanURL:            a.CopyMobileLanURL,
+		PairingQRFn:             a.mobilePairingQR,
 		OnStateChanged: func() {
 			a.store.Bus().Publish(Event{Kind: EventSettingsChanged})
 		},

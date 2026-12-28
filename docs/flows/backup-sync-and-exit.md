@@ -21,12 +21,12 @@
 - **Feature:** [Drive Settings UI, Atomic DB Backup/Restore & Live System Logs](../features/settings-backups-and-logs.md) *(Done)*
 - **Known bugs:** None.
 
-### Step 2: Mobile Companion LAN Sync & Streaming *(Planned)*
+### Step 2: Mobile Companion LAN Sync & Streaming *(Live)*
 
 - **Route / Trigger:** `ScreenSettings` → **Mobile Sync** tab.
 - **Action:** User toggles the token-authenticated LAN HTTP server on/off (default port `51790`, session-volatile so it starts off by default), configures port or regenerates auth token (`HoldToConfirm`), copies the LAN URL, or scans the pairing QR code. Mounted routes provide library sync, uploads into staging, `/thumbnail`, and HTTP 206 byte-range streaming.
 - **Next / Branch:** Server auto-stops cleanly if the active drive switches or disconnects.
-- **Feature:** `mobile-sync-and-streaming` *(Pending)*
+- **Feature:** [Mobile Companion LAN Sync & Byte-Range Streaming](../features/mobile-sync-and-streaming.md) *(Done)*
 - **Known bugs:** None.
 
 ### Step 3: Google Drive Cloud Backup & Diagnostics *(Partial — Logs Live, Cloud Backup Planned)*
@@ -42,7 +42,7 @@
 ### Step 4: Safe Drive Disconnect & App Exit *(Live)*
 
 - **Route / Trigger:** User clicks **Disconnect** on Dashboard/sidebar, uses Command Palette **Disconnect Drive**, switches drives, unplugs drive, or closes main window.
-- **Action:** `LibrarySession.Close()` cancels active scans/staging/decoders/backups, stops the mobile LAN server if running *(Slice 9)*, flushes SQLite WAL checkpoint (`PRAGMA wal_checkpoint(TRUNCATE)`), and closes all DB/file handles before releasing the drive or calling `mygo.App.Quit()`.
+- **Action:** `LibrarySession.Close()` cancels active scans/staging/decoders/backups, stops the mobile LAN server if running, flushes SQLite WAL checkpoint (`PRAGMA wal_checkpoint(TRUNCATE)`), and closes all DB/file handles before releasing the drive or calling `mygo.App.Quit()`.
 - **Next / Branch:**
   - Disconnect → returns cleanly to [Drive Onboarding](drive-onboarding.md) Drive Picker.
   - Window closed → process terminates cleanly with zero leaked goroutines or open file locks on the external drive.

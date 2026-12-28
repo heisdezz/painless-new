@@ -1,0 +1,142 @@
+package settings
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/icons/lucide"
+)
+
+// mobileCategory builds the Mobile Sync settings category (Slice 9): the
+// session-volatile LAN server toggle, port configuration, LAN URL copy,
+// pairing QR display, and token regeneration.
+func (c *Controller) mobileCategory(snap Snapshot) components.SettingsCategory {
+	hasDrive := snap.Drive != nil
+	writable := hasDrive && !snap.ReadOnly
+
+	return components.SettingsCategory{
+		ID:          CategoryMobile,
+		Title:       "Mobile Sync",
+		Section:     "Library",
+		Description: "Token-authenticated LAN server for the mobile companion (off by default).",
+		Icon:        lucide.Smartphone(),
+		Groups: []components.SettingsGroup{
+			{
+				ID:    "lan-server",
+				Title: "LAN Server",
+				Items: []components.SettingsItem{
+					{
+						ID:          "mobile-sync",
+						Title:       "Mobile LAN sync",
+						Description: "Start the token-auth HTTP server on 127.0.0.1:<port>; off by default.",
+						Keywords:    []string{"mobile", "lan", "sync", "server", "token", "http"},
+						Build: func(ctx *ui.Context) {
+							c.mu.Lock()
+							prev := c.mobileEnabled
+							components.Switch(ctx, &c.mobileEnabled, "Mobile LAN sync", components.SwitchOptions{HideLabel: true}).Disabled(!writable)
+							changed := writable && c.mobileEnabled != prev
+							c.mu.Unlock()
+							if changed {
+								c.ToggleMobileSync(c.mobileEnabled)
+							}
+						},
+					},
+				},
+			},
+			{
+				ID:    "network",
+				Title: "Network",
+				Items: []components.SettingsItem{
+					{
+						ID:          "mobile-port",
+						Title:       "LAN port",
+						Description: "Port for the mobile sync HTTP server.",
+						Keywords:    []string{"port", "lan", "network", "mobile", "51790"},
+						Stacked:     true,
+						Build: func(ctx *ui.Context) {
+							c.mu.Lock()
+							prev := c.mobilePortInput
+							box := components.TextBox(ctx, &c.mobilePortInput, components.TextBoxOptions{ReadOnly: !writable}).
+								FillWidth().Label("LAN port").Placeholder("51790")
+							c.mu.Unlock()
+							if box.Submitted() || c.mobilePortInput != prev {
+								if p, err := strconv.Atoi(strings.TrimSpace(c.mobilePortInput)); err == nil && p > 0 && p <= 65535 {
+									c.SetMobilePort(p)
+								} else {
+									c.notify("Invalid LAN port", components.ToastWarning)
+								}
+							}
+						},
+					},
+					{
+						ID:          "copy-url",
+						Title:       "Copy LAN URL",
+						Description: "Copy the mobile sync base URL (http://127.0.0.1:<port>).",
+						Keywords:    []string{"url", "lan", "copy", "address"},
+						Build: func(ctx *ui.Context) {
+							components.Button(ctx, "Copy LAN URL", components.ButtonSecondary).OnClick(c.CopyLanURL)
+						},
+					},
+					{
+						ID:          "pairing-qr",
+						Title:       "Show pairing QR",
+						Description: "Display the pairing QR for the LAN URL.",
+						Keywords:    []string{"qr", "pairing", "scan", "mobile"},
+						Build: func(ctx *ui.Context) {
+							components.Button(ctx, "Show pairing QR", components.ButtonSecondary).OnClick(c.ShowPairingQR)
+						},
+					},
+				},
+			},
+			{
+				ID:    "security",
+				Title: "Security",
+				Items: []components.SettingsItem{
+					{
+						ID:          "regen-token",
+						Title:       "Regenerate token",
+						Description: "Generate a new pairing token for the mobile sync API.",
+						Keywords:    []string{"token", "regenerate", "secret", "auth"},
+						Build: func(ctx *ui.Context) {
+							ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+								components.Button(ctx, "Regenerate token", components.ButtonGhost).OnClick(func() {
+									c.mu.Lock()
+									c.regenConfirmed = false
+									c.mu.Unlock()
+									c.emitChange()
+								})
+								h := components.HoldToConfirm(ctx, &c.regenConfirmed, "Regenerate token", components.HoldToConfirmOptions{
+									ConfirmedLabel: "Regenerate",
+								})
+								if h.Changed() && c.regenConfirmed {
+									c.RegenerateToken()
+								}
+							})
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// buildPairingQRDialog renders the pairing QR in a dialog when one is requested.
+func (c *Controller) buildPairingQRDialog(ctx *ui.Context) {
+	t := ctx.Theme()
+	components.Dialog(ctx, &c.qrOpen, components.DialogOptions{Label: "Pairing QR"}, func(panel ui.Element) {
+		panel.Width(220).Padding(16).Gap(10)
+		components.Text(ctx, "Scan with your phone's camera").FontSize(12).TextColor(t.TextMuted)
+		c.mu.RLock()
+		qr := c.qrBitmap
+		c.mu.RUnlock()
+		if qr != nil {
+			components.Image(ctx, qr)
+		}
+		ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Spacer(ctx)
+			components.Button(ctx, "Close", components.ButtonOutline).OnClick(c.ClosePairingQR)
+		})
+	})
+}

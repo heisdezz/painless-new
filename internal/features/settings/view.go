@@ -22,6 +22,7 @@ func (c *Controller) View(ctx *ui.Context, topInset float32) {
 		c.generalCategory(snap),
 		c.backupsCategory(snap),
 		c.logsCategory(),
+		c.mobileCategory(snap),
 	}
 
 	ui.Box(ctx).Fill().Padding(topPad, 0, 0, 0).Children(func() {
@@ -35,6 +36,7 @@ func (c *Controller) View(ctx *ui.Context, topInset float32) {
 
 	// Keep the restore Dialog root alive every frame for smooth enter/exit transitions.
 	c.buildRestoreDialog(ctx, snap)
+	c.buildPairingQRDialog(ctx)
 }
 
 func (c *Controller) generalCategory(snap Snapshot) components.SettingsCategory {

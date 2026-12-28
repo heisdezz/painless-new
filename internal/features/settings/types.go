@@ -29,12 +29,17 @@ type BackupsBackend interface {
 
 // Options supplies host callbacks and shared services to Controller.
 type Options struct {
-	Backups          BackupsBackend
-	Logger           *logging.Logger
-	OnSaveConfig     func(cfg driveconfig.Settings) error
-	OnChangeAlbumDir func(cfg driveconfig.Settings) error
-	OnSetAppearance  func(src mygo.ThemeSource)
-	OnNotify         func(text, toastType string)
-	OnStateChanged   func()
-	ExportLogPicker  func(title, defaultName string) (string, error)
+	Backups                 BackupsBackend
+	Logger                  *logging.Logger
+	OnSaveConfig            func(cfg driveconfig.Settings) error
+	OnChangeAlbumDir        func(cfg driveconfig.Settings) error
+	OnSetAppearance         func(src mygo.ThemeSource)
+	OnNotify                func(text, toastType string)
+	OnMobileSyncEnabled     func(bool)
+	OnMobileSyncPortChanged func(int)
+	OnRegenerateToken       func()
+	OnCopyLanURL            func()
+	PairingQRFn             func() ([]byte, error)
+	OnStateChanged          func()
+	ExportLogPicker         func(title, defaultName string) (string, error)
 }

@@ -19,6 +19,7 @@ import (
 	"painless-new/internal/features/dashboard"
 	"painless-new/internal/features/discover"
 	"painless-new/internal/features/drives"
+	"painless-new/internal/features/mobilesync"
 	"painless-new/internal/features/palette"
 	"painless-new/internal/features/settings"
 	"painless-new/internal/features/viewer"
@@ -43,6 +44,7 @@ type App struct {
 	viewer    *viewer.Controller
 	palette   *palette.Controller
 	settings  *settings.Controller
+	mobile    *mobilesync.Server
 	logs      *logging.Logger
 	shell     *sidebar.Shell
 
@@ -126,14 +128,36 @@ func New(opts Options) *App {
 	}
 	a.discover.OnAlbumLocationChanged = a.ChangeAlbumLocation
 	a.monitor = drives.NewMonitor(a.drives, drives.DefaultPollInterval, a.handleDrivesUpdate)
+	a.mobile = a.newMobileServer()
 	return a
 }
+
+// linuxWindowControlsCSS prevents desktop GTK themes (notably KDE Breeze,
+// whose `headerbar button:hover:not(:checked):not(:active) { background: unset; }`
+// shorthand resets background-size and background-position) from zooming and
+// clipping SVG titlebar button assets on hover.
+const linuxWindowControlsCSS = `
+window headerbar.mygo-window-controls button.titlebutton,
+window headerbar.mygo-window-controls button.titlebutton:hover,
+window headerbar.mygo-window-controls button.titlebutton:hover:not(:checked):not(:active),
+window headerbar.mygo-window-controls button.titlebutton:active,
+window headerbar.mygo-window-controls button.titlebutton:backdrop,
+window headerbar.mygo-window-controls button.titlebutton:backdrop:hover,
+window headerbar.mygo-window-controls button.titlebutton:backdrop:active {
+	background-size: 18px 18px;
+	background-position: center;
+	background-repeat: no-repeat;
+}
+`
 
 // Open constructs the App, creates the Onevra sidebar shell window, starts
 // live drive monitoring, and wires background updates onto the UI thread.
 func Open() *App {
 	a := New(Options{})
 	mygo.Theme.SetSource(a.store.Snapshot().Appearance)
+	if err := mygo.Theme.SetGTKCSS(linuxWindowControlsCSS); err != nil {
+		a.logs.Warn("ui", "failed to apply GTK window control styles: %v", err)
+	}
 
 	a.shell = sidebar.NewShell(sidebar.ShellOptions{
 		Title:         "Painless",
@@ -268,6 +292,9 @@ func (a *App) Close() {
 	if a.session != nil {
 		a.session.Close()
 	}
+	if a.mobile != nil {
+		a.mobile.Stop()
+	}
 	if a.unsub != nil {
 		a.unsub()
 		a.unsub = nil
@@ -302,6 +329,7 @@ func (a *App) attachSession(opened domain.DriveInfo) {
 	a.catalog.Attach(&opened, a.session.DB(), a.session.Config())
 	a.viewer.Attach(&opened, a.session.DB(), a.session.Config(), a.catalog.Throttler())
 	a.settings.Attach(&opened, a.session.Config())
+	a.attachMobileSync(opened)
 	a.attachAlbums(opened)
 	a.store.SetActiveDrive(opened)
 	a.RefreshDashboardData(opened)
@@ -437,6 +465,7 @@ func (a *App) handleDrivesUpdate(list []domain.DriveInfo, events []domain.DriveE
 				a.catalog.Attach(nil, nil, a.session.Config())
 				a.viewer.Attach(nil, nil, a.session.Config(), nil)
 				a.settings.Attach(nil, a.session.Config())
+				a.detachMobileSync()
 				a.detachAlbums()
 				a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 				a.store.ClearActiveDrive()

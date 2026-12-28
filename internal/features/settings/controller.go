@@ -1,15 +1,19 @@
 package settings
 
 import (
+	"bytes"
 	"context"
+	"image"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
 	"painless-new/internal/domain"
 	"painless-new/internal/lib/driveconfig"
@@ -20,6 +24,7 @@ const (
 	CategoryGeneral = "general"
 	CategoryBackups = "backups"
 	CategoryLogs    = "logs"
+	CategoryMobile  = "mobile"
 
 	backupOpTimeout = 2 * time.Minute
 )
@@ -69,6 +74,15 @@ type Controller struct {
 	logQuery      string
 	logLevelLabel string
 	logAutoScroll bool
+
+	// Mobile sync (Slice 9) UI state. mobileEnabled is session-volatile;
+	// the port mirrors the persisted drive config.
+	mobileEnabled   bool
+	mobilePort      int
+	mobilePortInput string
+	regenConfirmed  bool
+	qrOpen          bool
+	qrBitmap        *ui.Bitmap
 }
 
 // Snapshot is an immutable view of Settings controller state for tests and views.
@@ -565,6 +579,71 @@ func (c *Controller) emitChange() {
 	if c.opts.OnStateChanged != nil {
 		c.opts.OnStateChanged()
 	}
+}
+
+// ToggleMobileSync applies the session-volatile mobile LAN sync toggle to
+// the host (start/stop the token-auth server).
+func (c *Controller) ToggleMobileSync(enabled bool) {
+	if fn := c.opts.OnMobileSyncEnabled; fn != nil {
+		fn(enabled)
+	}
+}
+
+// SetMobilePort updates the LAN port and notifies the host.
+func (c *Controller) SetMobilePort(p int) {
+	c.mu.Lock()
+	c.mobilePort = p
+	c.mobilePortInput = strconv.Itoa(p)
+	c.mu.Unlock()
+	if fn := c.opts.OnMobileSyncPortChanged; fn != nil {
+		fn(p)
+	}
+}
+
+// RegenerateToken requests a new pairing token from the host.
+func (c *Controller) RegenerateToken() {
+	if fn := c.opts.OnRegenerateToken; fn != nil {
+		fn()
+	}
+}
+
+// CopyLanURL asks the host to copy the mobile sync LAN URL.
+func (c *Controller) CopyLanURL() {
+	if fn := c.opts.OnCopyLanURL; fn != nil {
+		fn()
+	}
+}
+
+// ShowPairingQR generates the pairing QR via PairingQRFn and opens the QR dialog.
+func (c *Controller) ShowPairingQR() {
+	if c.opts.PairingQRFn == nil {
+		c.notify("Pairing QR unavailable", components.ToastWarning)
+		return
+	}
+	png, err := c.opts.PairingQRFn()
+	if err != nil {
+		c.notify("Could not generate pairing QR: "+err.Error(), components.ToastError)
+		return
+	}
+	img, _, err := image.Decode(bytes.NewReader(png))
+	if err != nil {
+		c.notify("Could not decode pairing QR", components.ToastError)
+		return
+	}
+	c.mu.Lock()
+	c.qrBitmap = ui.NewBitmap(img)
+	c.qrOpen = true
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// ClosePairingQR dismisses the pairing QR dialog.
+func (c *Controller) ClosePairingQR() {
+	c.mu.Lock()
+	c.qrBitmap = nil
+	c.qrOpen = false
+	c.mu.Unlock()
+	c.emitChange()
 }
 
 func themeLabel(src mygo.ThemeSource) string {
