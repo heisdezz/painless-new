@@ -175,12 +175,30 @@ func (c *Controller) buildMemberCard(ctx *ui.Context, snap Snapshot, member doma
 		State:    state,
 		Selected: c.detailSelection.Has(member.ID),
 	})
+	// Batch semantics: right-clicking a card inside a multi-selection
+	// targets the whole selection for Move; otherwise just this card.
+	moveIDs := []int64{member.ID}
+	if c.detailSelection.Has(member.ID) {
+		selected := make([]int64, 0)
+		for _, m := range snap.Media {
+			if c.detailSelection.Has(m.ID) {
+				selected = append(selected, m.ID)
+			}
+		}
+		if len(selected) > 1 {
+			moveIDs = selected
+		}
+	}
+	moveLabel := "Move to…"
+	if len(moveIDs) > 1 {
+		moveLabel = fmt.Sprintf("Move to… (%d items)", len(moveIDs))
+	}
 	components.ContextMenu(ctx, card, func(m *components.Menu) {
 		if m.Item("Open").Disabled(openItem == nil).Chosen() && openItem != nil {
 			openItem(member, snap.Media)
 		}
-		if m.Item("Move to…").Disabled(snap.ReadOnly || len(destinations) == 0).Chosen() {
-			c.OpenMoveDialog(member.ID)
+		if m.Item(moveLabel).Disabled(snap.ReadOnly || len(destinations) == 0).Chosen() {
+			c.OpenMoveDialog(moveIDs)
 		}
 		if m.Item("Set tags").Disabled(snap.ReadOnly).Chosen() {
 			c.OpenTagsDialog(member.ID)

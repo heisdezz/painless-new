@@ -1194,3 +1194,71 @@ func TestUIGridCardsRequestThumbs(t *testing.T) {
 		t.Fatalf("detail member thumb never requested for media %d (requested %v)", media.ID, requested)
 	}
 }
+
+func TestUIDetailBatchMoveSelectedItems(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	alpha := env.seedAlbumAndFile(t, "Alpha", "albums/Alpha", "alpha desc")
+	beta := env.seedAlbumAndFile(t, "Beta", "albums/Beta", "beta desc")
+	one := env.seedMedia(t, "hash-batch-1", "albums/Alpha/one.jpg", "image/jpeg", 100, &alpha.ID)
+	two := env.seedMedia(t, "hash-batch-2", "albums/Alpha/two.jpg", "image/jpeg", 200, &alpha.ID)
+	three := env.seedMedia(t, "hash-batch-3", "albums/Alpha/three.jpg", "image/jpeg", 300, &alpha.ID)
+	env.attach(t)
+	env.ctrl.OpenAlbum(alpha.ID)
+	waitFor(t, "detail with 3 members", func() bool {
+		return env.ctrl.Snapshot().SelectedAlbum != nil && len(env.ctrl.Snapshot().Media) == 3
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		env.ctrl.View(c, 0)
+	}, 1024, 760)
+	tt.Frame()
+
+	// Select one + two (click, then Ctrl+click), right-click one of them.
+	if err := tt.Click("one.jpg"); err != nil {
+		t.Fatalf("select one: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.ClickWith(ui.Ctrl, "two.jpg"); err != nil {
+		t.Fatalf("ctrl-select two: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.RightClick("one.jpg"); err != nil {
+		t.Fatalf("right-click selected member: %v (texts %q)", err, tt.Texts())
+	}
+	if !tt.HasText("Move to… (2 items)") {
+		t.Fatalf("expected batch move label in menu, texts: %q", tt.Texts())
+	}
+	if err := tt.Click("Move to… (2 items)"); err != nil {
+		t.Fatalf("choose batch move: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("and 1 more") {
+		t.Fatalf("expected batch subtitle in move modal, texts: %q", tt.Texts())
+	}
+	if err := tt.Click("Beta (0 items)"); err != nil {
+		t.Fatalf("select Beta destination: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("Move"); err != nil {
+		t.Fatalf("click Move: %v (texts %q)", err, tt.Texts())
+	}
+
+	waitFor(t, "both selected moved to Beta", func() bool {
+		for _, id := range []int64{one.ID, two.ID} {
+			got, err := env.mediaRepo.GetByID(ctx, id)
+			if err != nil || got.AlbumID == nil || *got.AlbumID != beta.ID {
+				return false
+			}
+		}
+		return true
+	})
+	gotThree, err := env.mediaRepo.GetByID(ctx, three.ID)
+	if err != nil || gotThree.AlbumID == nil || *gotThree.AlbumID != alpha.ID {
+		t.Fatalf("unselected item must stay in Alpha, got %+v err=%v", gotThree, err)
+	}
+	waitFor(t, "detail refreshed to remaining member", func() bool {
+		return len(env.ctrl.Snapshot().Media) == 1
+	})
+}

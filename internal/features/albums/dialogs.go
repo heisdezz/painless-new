@@ -2,6 +2,7 @@ package albums
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -327,14 +328,21 @@ func (c *Controller) buildMoveDialog(ctx *ui.Context, snap Snapshot) {
 
 	c.mu.Lock()
 	openPtr := &c.moveOpen
-	mediaID := c.moveMediaID
+	moveIDs := slices.Clone(c.moveMediaIDs)
 	c.mu.Unlock()
 
 	name := ""
 	for _, member := range snap.Media {
-		if member.ID == mediaID {
+		if len(moveIDs) > 0 && member.ID == moveIDs[0] {
 			name = member.Name()
 			break
+		}
+	}
+	if len(moveIDs) > 1 {
+		if name != "" {
+			name = fmt.Sprintf("%s and %d more", name, len(moveIDs)-1)
+		} else {
+			name = fmt.Sprintf("%d items", len(moveIDs))
 		}
 	}
 	var albumID int64

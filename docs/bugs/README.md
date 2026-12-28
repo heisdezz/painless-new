@@ -11,6 +11,8 @@ Sequential bug tracker (`BUG-001`, `BUG-002`, ...) for Painless (`painless-new`)
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | [BUG-001](BUG-001-album-directory-db-switch.md) | Changing album directory did not reload or create its library DB | High | Fixed | [Portable Library](../features/portable-library-and-dashboard.md), [Discover](../features/discover-scanner-and-staging.md) | [Discover & Staging](../flows/discover-and-staging.md) | 2026-12-28 | 2026-12-28 |
 
+| [BUG-002](BUG-002-album-batch-move-only-moved-right-clicked.md) | Multi-select move in album detail only moved the right-clicked item | Medium | Fixed | [Albums](../features/albums-and-tags.md) | [Browse & Organize](../flows/browse-and-organize.md) | 2026-12-28 | 2026-12-28 |
+
 ## Status & Severity Legend
 
 - **Status:** `Open` · `In Progress` · `Fixed` · `Won't Fix`

@@ -11,7 +11,7 @@
 
 Adds transactional album and tag repository operations, safe on-drive album folder helpers, a generation-guarded `albums.Controller`, and the **Albums** screen (`ScreenAlbums`) with searchable gallery cards, member detail view, inline tagging, move-to-album reassignment, and four Onevra `Dialog` flows wired end-to-end into `internal/app`.
 
-Gallery/detail views are virtualized `GridView` grids: albums render as [`AlbumCard`](../components/albumcard.md) tiles with cover thumbnails, members as bare [`MediaCard`](../components/mediacard.md) tiles (thumbnail + basic details only) with all actions in the card's flat right-click context menu — Open, Move to… (modal with debounced album search + scrollable destination list, capped at 150 rows), Set tags (modal `TagInput` dialog), Delete (remove from album) — both resolving thumbnails through the shared catalog `ThumbService` provider injected at app wiring (no second thumbnail pipeline). Note that Slice 4 bounded catalog pagination (`3ce58dd`, `8a033d5`) is already on `main` and documented separately in [thumbnails-and-media-catalog.md](thumbnails-and-media-catalog.md) and [`PaginationBar`](../components/paginationbar.md).
+Gallery/detail views are virtualized `GridView` grids: albums render as [`AlbumCard`](../components/albumcard.md) tiles with cover thumbnails, members as bare [`MediaCard`](../components/mediacard.md) tiles (thumbnail + basic details only) with all actions in the card's flat right-click context menu — Open, Move to… (modal with debounced album search + scrollable destination list, capped at 150 rows; right-clicking a card inside a multi-selection moves the whole selection as one batch), Set tags (modal `TagInput` dialog), Delete (remove from album) — both resolving thumbnails through the shared catalog `ThumbService` provider injected at app wiring (no second thumbnail pipeline). Note that Slice 4 bounded catalog pagination (`3ce58dd`, `8a033d5`) is already on `main` and documented separately in [thumbnails-and-media-catalog.md](thumbnails-and-media-catalog.md) and [`PaginationBar`](../components/paginationbar.md).
 
 ## Key files
 
@@ -74,7 +74,7 @@ Not yet run:
 
 ## Related bugs
 
-- None yet.
+- [BUG-002](../bugs/BUG-002-album-batch-move-only-moved-right-clicked.md) — Multi-select move in album detail only moved the right-clicked item (Fixed)
 
 ## Limitations & follow-ups
 

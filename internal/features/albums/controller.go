@@ -75,7 +75,7 @@ type Controller struct {
 	mergeOpen         bool
 	mergeTargetID     int64
 	moveOpen          bool
-	moveMediaID       int64
+	moveMediaIDs      []int64
 	moveTargetID      int64
 	moveSearch        string // bound TextBox value (UI thread)
 	moveSearchSeen    string // last value the debounce was scheduled for
@@ -638,17 +638,22 @@ func (c *Controller) CloseDialogs() {
 }
 
 // OpenMoveDialog opens the move-to-album modal (from the card context
-// menu), preselecting any previously chosen target for the member.
-func (c *Controller) OpenMoveDialog(mediaID int64) {
+// menu) for one or more media IDs (a multi-selection moves as a batch),
+// preselecting any previously chosen target for the first item.
+func (c *Controller) OpenMoveDialog(mediaIDs []int64) {
 	c.mu.Lock()
 	if c.isReadOnlyLocked() {
 		c.mu.Unlock()
 		c.notify(readOnlyWarning, components.ToastWarning)
 		return
 	}
+	if len(mediaIDs) == 0 {
+		c.mu.Unlock()
+		return
+	}
 	c.closeDialogsLocked()
-	c.moveMediaID = mediaID
-	c.moveTargetID = c.moveTargets[mediaID]
+	c.moveMediaIDs = slices.Clone(mediaIDs)
+	c.moveTargetID = c.moveTargets[mediaIDs[0]]
 	c.moveSearch = ""
 	c.moveSearchSeen = ""
 	c.moveSearchApplied = ""
@@ -666,17 +671,20 @@ func (c *Controller) CloseMoveDialog() {
 	c.emitChange()
 }
 
-// SubmitMoveDialog moves the member to the selected album and closes.
+// SubmitMoveDialog moves the queued member(s) to the selected album and
+// closes. Multi-item moves run as one sequential batch (single refresh).
 func (c *Controller) SubmitMoveDialog() {
 	c.mu.Lock()
-	id, target := c.moveMediaID, c.moveTargetID
+	ids, target := slices.Clone(c.moveMediaIDs), c.moveTargetID
 	c.moveOpen = false
 	if target > 0 {
-		c.moveTargets[id] = target
+		for _, id := range ids {
+			c.moveTargets[id] = target
+		}
 	}
 	c.mu.Unlock()
-	if id > 0 && target > 0 {
-		c.SubmitMoveMember(id, target)
+	if len(ids) > 0 && target > 0 {
+		c.SubmitMoveMediaBatch(ids, target)
 	}
 	c.emitChange()
 }
@@ -1005,6 +1013,53 @@ func (c *Controller) MoveMediaToAlbum(ctx context.Context, mediaID, targetAlbumI
 	return nil
 }
 
+// MoveMediaBatch assigns every id in ids to targetAlbumID in SQLite
+// without touching disk files: sequential moves, then one refresh and one
+// notification. Best-effort per item; the first error is returned after
+// the refresh so the view always reflects what actually moved.
+func (c *Controller) MoveMediaBatch(ctx context.Context, ids []int64, targetAlbumID int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _, _, mediaStore, _, err := c.guardWritable("move media to album")
+	if err != nil {
+		return err
+	}
+	if mediaStore == nil {
+		err := errors.New("media store not attached")
+		c.notify("Could not move items to album: "+err.Error(), components.ToastError)
+		return err
+	}
+	if targetAlbumID <= 0 {
+		err := errors.New("select a destination album")
+		c.notify(err.Error(), components.ToastWarning)
+		return err
+	}
+
+	target := targetAlbumID
+	var firstErr error
+	moved := 0
+	for _, id := range ids {
+		if err := mediaStore.MoveToAlbum(ctx, id, &target); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("move media %d to album %d: %w", id, targetAlbumID, err)
+			continue
+		}
+		moved++
+	}
+
+	_ = c.RefreshSync(ctx)
+	c.emitMediaChanged()
+	switch {
+	case moved == 0:
+		c.notify("Could not move items to album: "+firstErr.Error(), components.ToastError)
+	case moved == 1:
+		c.notify("Moved item to album", components.ToastSuccess)
+	default:
+		c.notify(fmt.Sprintf("Moved %d items to album", moved), components.ToastSuccess)
+	}
+	return firstErr
+}
+
 // SaveMediaTags persists tags for mediaID and updates cached tag slices with the
 // canonical casing returned by tagStore.
 func (c *Controller) SaveMediaTags(ctx context.Context, mediaID int64, names []string) error {
@@ -1139,6 +1194,14 @@ func (c *Controller) SubmitDelete() {
 func (c *Controller) SubmitRemoveMember(mediaID int64) {
 	c.runAsync(func(ctx context.Context) {
 		_ = c.RemoveMemberFromAlbum(ctx, mediaID)
+	})
+}
+
+// SubmitMoveMediaBatch runs MoveMediaBatch off the UI thread.
+func (c *Controller) SubmitMoveMediaBatch(ids []int64, targetAlbumID int64) {
+	cloned := slices.Clone(ids)
+	c.runAsync(func(ctx context.Context) {
+		_ = c.MoveMediaBatch(ctx, cloned, targetAlbumID)
 	})
 }
 
