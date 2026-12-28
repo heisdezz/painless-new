@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"painless-new/internal/domain"
 	"painless-new/internal/features/palette"
+	"painless-new/internal/features/settings"
 )
 
 func (a *App) initPalette() {
@@ -77,6 +78,10 @@ func (a *App) executePaletteCommand(id string) {
 		case palette.IDActionScan:
 			a.navigateTo(domain.ScreenDiscover)
 			a.discover.StartScan(false)
+		case palette.IDActionBackup:
+			a.settings.SetCategory(settings.CategoryBackups)
+			a.navigateTo(domain.ScreenSettings)
+			a.settings.CreateBackup()
 		case palette.IDActionRefreshDashboard:
 			a.RefreshDashboard()
 		case palette.IDActionRefreshDrives:

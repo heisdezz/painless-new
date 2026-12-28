@@ -20,9 +20,11 @@ import (
 	"painless-new/internal/features/discover"
 	"painless-new/internal/features/drives"
 	"painless-new/internal/features/palette"
+	"painless-new/internal/features/settings"
 	"painless-new/internal/features/viewer"
 	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/lib/format"
+	"painless-new/internal/lib/logging"
 	"painless-new/internal/ui/components/emptystate"
 	"painless-new/internal/ui/components/storagegauge"
 	"painless-new/internal/ui/theme"
@@ -40,6 +42,8 @@ type App struct {
 	albums    *albums.Controller
 	viewer    *viewer.Controller
 	palette   *palette.Controller
+	settings  *settings.Controller
+	logs      *logging.Logger
 	shell     *sidebar.Shell
 
 	ctx    context.Context
@@ -59,6 +63,7 @@ type Options struct {
 // Use Open() after mygo.App.WhenReady for the live desktop window.
 func New(opts Options) *App {
 	ctx, cancel := context.WithCancel(context.Background())
+	logs := logging.New(logging.DefaultCapacity)
 	a := &App{
 		store:     NewStore(),
 		session:   NewLibrarySession(),
@@ -67,9 +72,13 @@ func New(opts Options) *App {
 		discover:  discover.NewController(),
 		catalog:   catalog.NewController(),
 		viewer:    viewer.NewController(),
+		logs:      logs,
 		ctx:       ctx,
 		cancel:    cancel,
 	}
+	logs.SetOnChange(func() {
+		a.store.Bus().Publish(Event{Kind: EventLogsChanged})
+	})
 	a.dashboard.OnRefresh = a.RefreshDashboard
 	a.dashboard.OnDisconnect = a.DisconnectDrive
 	a.dashboard.OnDiscover = func() { a.store.Navigate(domain.ScreenDiscover) }
@@ -107,8 +116,10 @@ func New(opts Options) *App {
 	a.dashboard.OnOpenItem = a.openViewer
 	a.initAlbums()
 	a.initPalette()
+	a.initSettings()
 	a.discover.OnConfigSaved = func(cfg driveconfig.Settings) {
 		a.session.UpdateConfig(cfg)
+		a.settings.SyncConfig(cfg)
 		if active := a.session.Active(); active != nil {
 			a.RefreshDashboardData(*active)
 		}
@@ -170,6 +181,14 @@ func Open() *App {
 			Multiple:    true,
 		})
 	}
+	a.settings.SetExportLogPicker(func(title, defaultName string) (string, error) {
+		return mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      win,
+			Title:       title,
+			DefaultPath: defaultName,
+			Filters:     []mygo.FileFilter{{Name: "Text Files", Extensions: []string{"txt", "log"}}},
+		})
+	})
 	a.unsub = a.store.Bus().Subscribe(func(evt Event) {
 		if evt.Kind == EventToast && evt.Toast != nil {
 			a.toastMu.Lock()
@@ -211,6 +230,12 @@ func (a *App) Catalog() *catalog.Controller { return a.catalog }
 // Viewer returns the media viewer controller.
 func (a *App) Viewer() *viewer.Controller { return a.viewer }
 
+// Settings returns the settings, backups, and logs controller.
+func (a *App) Settings() *settings.Controller { return a.settings }
+
+// Logs returns the application's ring-buffer logger.
+func (a *App) Logs() *logging.Logger { return a.logs }
+
 // Shell returns the Onevra sidebar shell (nil in headless test mode).
 func (a *App) Shell() *sidebar.Shell { return a.shell }
 
@@ -233,6 +258,9 @@ func (a *App) Close() {
 	}
 	if a.albums != nil {
 		a.albums.CancelAndWait()
+	}
+	if a.settings != nil {
+		a.settings.Wait()
 	}
 	if a.palette != nil {
 		a.palette.Release()
@@ -257,6 +285,7 @@ func (a *App) SelectDrive(d domain.DriveInfo) {
 	}
 	a.attachSession(opened)
 	a.store.Navigate(domain.ScreenDashboard)
+	a.logs.Info("drive", "opened %s at %s (readOnly=%t)", opened.Name, opened.Path, opened.ReadOnly)
 	if opened.ReadOnly {
 		a.store.Notify(fmt.Sprintf("Opened %s (read-only)", opened.Name), components.ToastWarning)
 	} else {
@@ -272,6 +301,7 @@ func (a *App) attachSession(opened domain.DriveInfo) {
 	a.discover.Attach(&opened, a.session.DB(), a.session.Config())
 	a.catalog.Attach(&opened, a.session.DB(), a.session.Config())
 	a.viewer.Attach(&opened, a.session.DB(), a.session.Config(), a.catalog.Throttler())
+	a.settings.Attach(&opened, a.session.Config())
 	a.attachAlbums(opened)
 	a.store.SetActiveDrive(opened)
 	a.RefreshDashboardData(opened)
@@ -307,8 +337,10 @@ func (a *App) ChangeAlbumLocation(cfg driveconfig.Settings) error {
 	}
 	a.attachSession(opened)
 	if existed {
+		a.logs.Info("library", "loaded existing library from %s", cfg.AlbumLocation)
 		a.store.Notify(fmt.Sprintf("Loaded existing library from %s", cfg.AlbumLocation), components.ToastSuccess)
 	} else {
+		a.logs.Info("library", "created empty library in %s", cfg.AlbumLocation)
 		a.store.Notify(fmt.Sprintf("Created empty library in %s", cfg.AlbumLocation), components.ToastSuccess)
 	}
 	return nil
@@ -345,10 +377,12 @@ func (a *App) DisconnectDrive() {
 	a.discover.Attach(nil, nil, a.session.Config())
 	a.catalog.Attach(nil, nil, a.session.Config())
 	a.viewer.Attach(nil, nil, a.session.Config(), nil)
+	a.settings.Attach(nil, a.session.Config())
 	a.detachAlbums()
 	a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 	a.store.ClearActiveDrive()
 	if active != nil {
+		a.logs.Info("drive", "disconnected %s", active.Name)
 		a.store.Notify(fmt.Sprintf("Disconnected %s", active.Name), components.ToastInfo)
 	}
 }
@@ -359,14 +393,25 @@ func (a *App) RefreshDrives() {
 	go func() {
 		if _, err := a.monitor.RefreshNow(a.ctx); err != nil {
 			a.store.SetRefreshing(false)
+			a.logs.Error("drive", "refresh drives failed: %v", err)
 			a.store.Notify("Failed to refresh drives: "+err.Error(), components.ToastError)
 		}
 	}()
 }
 
+// SetAppearance updates the theme preference and native theme source.
+func (a *App) SetAppearance(src mygo.ThemeSource) {
+	a.store.SetAppearance(src)
+	a.settings.SyncAppearance(src)
+	if a.shell != nil {
+		mygo.Theme.SetSource(src)
+	}
+}
+
 // CycleAppearance cycles system → dark → light and updates MyGo's native theme source.
 func (a *App) CycleAppearance() {
 	next := a.store.CycleAppearance()
+	a.settings.SyncAppearance(next)
 	if a.shell != nil {
 		mygo.Theme.SetSource(next)
 	}
@@ -391,9 +436,11 @@ func (a *App) handleDrivesUpdate(list []domain.DriveInfo, events []domain.DriveE
 				a.discover.Attach(nil, nil, a.session.Config())
 				a.catalog.Attach(nil, nil, a.session.Config())
 				a.viewer.Attach(nil, nil, a.session.Config(), nil)
+				a.settings.Attach(nil, a.session.Config())
 				a.detachAlbums()
 				a.dashboard.Set(nil, a.session.Config(), domain.LibraryStats{})
 				a.store.ClearActiveDrive()
+				a.logs.Warn("drive", "active drive disconnected: %s", evt.Drive.Name)
 				a.store.Notify(fmt.Sprintf("Active drive disconnected: %s", evt.Drive.Name), components.ToastWarning)
 			} else {
 				a.store.Notify(fmt.Sprintf("Drive removed: %s", evt.Drive.Name), components.ToastInfo)
@@ -623,13 +670,7 @@ func (a *App) buildScreen(c *ui.Context, snap Snapshot, topInset float32) {
 		a.discover.View(c, topInset)
 
 	case domain.ScreenSettings:
-		emptystate.EmptyState(c, emptystate.Options{
-			Icon:        lucide.Settings,
-			Title:       "Settings & Drive Config",
-			Description: "Per-drive preferences (album_location, load_thumbs, autoplay), backups, and live logs arrive in Slice 8.",
-			ActionLabel: "Back to Home",
-			OnAction:    func() { a.store.Navigate(domain.ScreenDashboard) },
-		})
+		a.settings.View(c, topInset)
 
 	default:
 		if snap.ActiveDrive == nil {

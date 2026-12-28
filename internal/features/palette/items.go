@@ -21,6 +21,7 @@ const (
 
 	// Action command IDs.
 	IDActionScan             = "action:scan"
+	IDActionBackup           = "action:backup"
 	IDActionRefreshDashboard = "action:refresh-dashboard"
 	IDActionRefreshDrives    = "action:refresh-drives"
 	IDActionToggleTheme      = "action:toggle-theme"
@@ -94,6 +95,7 @@ func ParseID(id string) Action {
 		}
 		return Action{Kind: ActionAlbum, AlbumID: albumID, ID: id}
 	case id == IDActionScan,
+		id == IDActionBackup,
 		id == IDActionRefreshDashboard,
 		id == IDActionRefreshDrives,
 		id == IDActionToggleTheme,
@@ -174,11 +176,14 @@ func BuildItems(ctx Context) []command.Item {
 
 	// Quick Actions
 	scanDesc := "Scan the active drive for new media"
+	backupDesc := "Snapshot .media_library.db via VACUUM INTO"
 	switch {
 	case !hasDrive:
 		scanDesc = "Select a writable drive first"
+		backupDesc = "Select a writable drive first"
 	case readOnly:
 		scanDesc = "Disabled on read-only drive"
+		backupDesc = "Disabled on read-only drive"
 	}
 	appearance := ctx.Appearance
 	if appearance == "" {
@@ -193,6 +198,15 @@ func BuildItems(ctx Context) []command.Item {
 			Group:       "Quick Actions",
 			Icon:        lucide.ScanSearch(),
 			Keywords:    []string{"scan", "index", "discover", "import"},
+			Disabled:    !hasDrive || readOnly,
+		},
+		command.Item{
+			ID:          IDActionBackup,
+			Title:       "Create Backup",
+			Description: backupDesc,
+			Group:       "Quick Actions",
+			Icon:        lucide.Database(),
+			Keywords:    []string{"backup", "snapshot", "vacuum", "database", "sqlite"},
 			Disabled:    !hasDrive || readOnly,
 		},
 		command.Item{

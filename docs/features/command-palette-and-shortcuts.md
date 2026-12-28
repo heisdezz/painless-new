@@ -62,5 +62,5 @@ Upgrades original Painless by replacing sidebar-only navigation with instant fuz
 
 ## Limitations & follow-ups
 
-- `Create Backup` quick action will be added once **Slice 8 (`settings-backups-and-logs`)** ships atomic `VACUUM INTO` backups.
+- `Create Backup` quick action shipped in **Slice 8 (`settings-backups-and-logs`)**.
 - `CycleAppearance` guards `mygo.Theme.SetSource` behind `a.shell != nil` so headless `ui.NewTester` runs do not block on `mygo.onMain`.

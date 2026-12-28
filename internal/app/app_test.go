@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"painless-new/internal/domain"
 	"painless-new/internal/features/palette"
+	"painless-new/internal/features/settings"
 	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/storage"
 )
@@ -678,7 +679,7 @@ func TestAppCommandPaletteAndGlobalShortcuts(t *testing.T) {
 	if !a.Palette().IsOpen() {
 		t.Fatal("expected palette open after Cmd+K")
 	}
-	if !tt.HasText("Navigation") || !tt.HasText("Toggle Theme") {
+	if !tt.HasText("Navigation") || !tt.HasText("Create Backup") {
 		t.Fatalf("expected groups and quick actions in palette, texts: %q", tt.Texts())
 	}
 	tt.Key(ui.Cmd, ui.KeyK)
@@ -759,5 +760,132 @@ func TestAppCommandPaletteAndGlobalShortcuts(t *testing.T) {
 	tt.Frame()
 	if a.Session().Active() != nil {
 		t.Fatal("expected active session cleared after Disconnect Drive command")
+	}
+}
+
+func TestAppSettingsBackupRestoreAndLogs(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(dir, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storage.NewMediaRepo(db).InsertBatch(context.Background(), []domain.MediaItem{
+		{
+			FileHash:             "hash-orig",
+			OriginalRelativePath: "photos/original.jpg",
+			CurrentRelativePath:  "photos/original.jpg",
+			FileSize:             1024,
+			MIMEType:             "image/jpeg",
+		},
+	}); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	drv := domain.DriveInfo{
+		ID:             dir,
+		Name:           "BackupDrive",
+		Type:           domain.DriveTypeExternal,
+		Path:           dir,
+		FileSystem:     "exfat",
+		TotalBytes:     50 * 1024 * 1024 * 1024,
+		FreeBytes:      20 * 1024 * 1024 * 1024,
+		UsedPercentage: 60,
+		HasLibrary:     true,
+	}
+	a := New(Options{Detector: stubDetector{list: []domain.DriveInfo{drv}}})
+	defer a.Close()
+
+	catChanged := make(chan struct{}, 4)
+	unsub := a.Store().Bus().Subscribe(func(evt Event) {
+		if evt.Kind == EventCatalogChanged {
+			select {
+			case catChanged <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsub()
+
+	waitCatalogCount := func(want int) {
+		t.Helper()
+		deadline := time.NewTimer(2 * time.Second)
+		defer deadline.Stop()
+		for {
+			snap := a.Catalog().Snapshot()
+			if !snap.Loading && len(snap.Items) == want {
+				return
+			}
+			select {
+			case <-catChanged:
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for %d catalog items, got loading=%v len=%d", want, snap.Loading, len(snap.Items))
+			}
+		}
+	}
+
+	a.SelectDrive(drv)
+	waitCatalogCount(1)
+
+	// Open Settings -> Backups and create an online VACUUM INTO snapshot.
+	a.Settings().SetCategory(settings.CategoryBackups)
+	a.navigateTo(domain.ScreenSettings)
+	a.Settings().CreateBackup()
+	a.Settings().Wait()
+
+	backups := a.Settings().Snapshot().Backups
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 backup snapshot, got %d", len(backups))
+	}
+
+	// Add a second item after the snapshot.
+	if _, err := storage.NewMediaRepo(a.Session().DB()).InsertBatch(context.Background(), []domain.MediaItem{
+		{
+			FileHash:             "hash-later",
+			OriginalRelativePath: "photos/later.jpg",
+			CurrentRelativePath:  "photos/later.jpg",
+			FileSize:             2048,
+			MIMEType:             "image/jpeg",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.Catalog().Refresh()
+	waitCatalogCount(2)
+
+	// Corrupt backup must fail restore without touching the live 2-item DB.
+	corruptPath := filepath.Join(storage.BackupDir(dir), "bad.db")
+	if err := os.WriteFile(corruptPath, []byte("not sqlite"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Session().RestoreBackup(corruptPath); err == nil {
+		t.Fatal("expected error restoring corrupt backup")
+	}
+	a.Catalog().Refresh()
+	waitCatalogCount(2)
+
+	// Valid restore reopens cleanly with 1 item and keeps a .pre-restore safety copy.
+	a.Settings().OpenRestoreDialog(backups[0])
+	a.Settings().ConfirmRestore()
+	a.Settings().Wait()
+	waitCatalogCount(1)
+
+	if got := a.Catalog().Snapshot().Items[0].Name(); got != "original.jpg" {
+		t.Fatalf("restored catalog item = %q, want original.jpg", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, storage.LibraryDBFilename+".pre-restore")); err != nil {
+		t.Fatalf("expected .pre-restore safety copy: %v", err)
+	}
+
+	// Lifecycle events were recorded in the ring-buffer logger.
+	if got := a.Logs().Filter("backup", domain.LogLevelInfo); len(got) < 2 {
+		t.Fatalf("expected backup lifecycle log entries, got %+v", got)
+	}
+
+	// Verify the Settings UI renders cleanly in headless mode.
+	tt := ui.NewTester(a.View, 1024, 760)
+	if !tt.HasText("Database Health") || !tt.HasText(backups[0].Name) {
+		t.Fatalf("expected Settings Backups UI, texts: %q", tt.Texts())
 	}
 }

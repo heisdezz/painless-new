@@ -19,6 +19,8 @@ const (
 	EventMediaChanged       EventKind = "media_changed"
 	EventViewerChanged      EventKind = "viewer_changed"
 	EventPaletteChanged     EventKind = "palette_changed"
+	EventSettingsChanged    EventKind = "settings_changed"
+	EventLogsChanged        EventKind = "logs_changed"
 	EventToast              EventKind = "toast"
 )
 

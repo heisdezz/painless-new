@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -191,6 +194,9 @@ func (s *LibrarySession) Close() {
 		closers[i]()
 	}
 	if db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = db.Checkpoint(ctx)
+		cancel()
 		_ = db.Close()
 	}
 }
@@ -252,4 +258,155 @@ func (s *LibrarySession) Stats() (domain.LibraryStats, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return db.Stats(ctx)
+}
+
+// RestoreBackup validates backupPath with PRAGMA integrity_check, drains all
+// active drive workers, closes the live DB, swaps the snapshot in atomically
+// (keeping a .pre-restore safety copy), and reopens the library so every
+// screen immediately sees restored data with zero stale handles.
+func (s *LibrarySession) RestoreBackup(backupPath string) (domain.DriveInfo, error) {
+	s.mu.RLock()
+	if s.active == nil {
+		s.mu.RUnlock()
+		return domain.DriveInfo{}, errors.New("no active drive")
+	}
+	cur := *s.active
+	libRoot := s.libRoot
+	cfg := s.config
+	s.mu.RUnlock()
+
+	if cur.ReadOnly {
+		return cur, errors.New("cannot restore backup on a read-only drive")
+	}
+	if libRoot == "" {
+		libRoot = ResolveLibraryRoot(cur.Path, cfg)
+	}
+	dest := filepath.Join(libRoot, storage.LibraryDBFilename)
+	if filepath.Clean(backupPath) == filepath.Clean(dest) {
+		return cur, errors.New("cannot restore the database onto itself")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if report, ok := storage.CheckFileIntegrity(ctx, backupPath); !ok {
+		return cur, fmt.Errorf("backup failed integrity check: %s", report)
+	}
+
+	tmpPath, err := stageCopy(libRoot, backupPath, ".restore-*"+storage.LibraryDBFilename)
+	if err != nil {
+		return cur, fmt.Errorf("stage backup copy: %w", err)
+	}
+
+	s.mu.Lock()
+	if s.active == nil || s.active.ID != cur.ID {
+		s.mu.Unlock()
+		_ = os.Remove(tmpPath)
+		return domain.DriveInfo{}, errors.New("active drive changed")
+	}
+	closers := s.closers
+	s.closers = nil
+	oldDB := s.db
+	s.db = nil
+	s.mu.Unlock()
+
+	// Drain all drive workers before closing oldDB or swapping the file.
+	for i := len(closers) - 1; i >= 0; i-- {
+		closers[i]()
+	}
+	if oldDB != nil {
+		cpCtx, cpCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = oldDB.Checkpoint(cpCtx)
+		cpCancel()
+		_ = oldDB.Close()
+	}
+
+	preRestore := dest + ".pre-restore"
+	hasPreRestore := false
+	if _, statErr := os.Stat(dest); statErr == nil {
+		if copyErr := copyFile(dest, preRestore); copyErr == nil {
+			hasPreRestore = true
+		}
+	}
+	_ = os.Remove(dest + "-wal")
+	_ = os.Remove(dest + "-shm")
+
+	if err := os.Rename(tmpPath, dest); err != nil {
+		_ = os.Remove(tmpPath)
+		return cur, s.recoverPreviousDB(cur, libRoot, dest, preRestore, hasPreRestore, fmt.Errorf("replace database: %w", err))
+	}
+
+	newDB, err := storage.Open(libRoot, storage.Options{ReadOnly: false})
+	if err != nil {
+		return cur, s.recoverPreviousDB(cur, libRoot, dest, preRestore, hasPreRestore, fmt.Errorf("reopen restored database: %w", err))
+	}
+
+	s.mu.Lock()
+	opened := cur
+	opened.ReadOnly = newDB.IsReadOnly()
+	opened.HasLibrary = true
+	s.active = &opened
+	s.db = newDB
+	s.libRoot = libRoot
+	s.mu.Unlock()
+	return opened, nil
+}
+
+func (s *LibrarySession) recoverPreviousDB(cur domain.DriveInfo, libRoot, dest, preRestore string, hasPreRestore bool, cause error) error {
+	if hasPreRestore {
+		_ = os.Remove(dest + "-wal")
+		_ = os.Remove(dest + "-shm")
+		_ = os.Rename(preRestore, dest)
+	}
+	if db, err := storage.Open(libRoot, storage.Options{ReadOnly: false}); err == nil {
+		s.mu.Lock()
+		opened := cur
+		opened.ReadOnly = db.IsReadOnly()
+		opened.HasLibrary = true
+		s.active = &opened
+		s.db = db
+		s.libRoot = libRoot
+		s.mu.Unlock()
+	}
+	return cause
+}
+
+func stageCopy(dir, srcPath, pattern string) (string, error) {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = src.Close() }()
+
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return tmpPath, nil
+}
+
+func copyFile(srcPath, dstPath string) error {
+	tmpPath, err := stageCopy(filepath.Dir(dstPath), srcPath, ".pre-restore-*")
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
