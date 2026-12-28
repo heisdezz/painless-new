@@ -223,6 +223,12 @@ func (c *Controller) applyConfigLocked(cfg driveconfig.Settings) {
 	c.videoMuted = cfg.VideoMuted
 	c.sortChoice = sortChoiceFromKey(cfg.DefaultSort)
 	c.sortOrderChoice = sortOrderChoiceFromKey(cfg.DefaultSortOrder)
+	port := cfg.MobileSync.Port
+	if port <= 0 || port > 65535 {
+		port = driveconfig.DefaultMobilePort
+	}
+	c.mobilePort = port
+	c.mobilePortInput = strconv.Itoa(port)
 }
 
 // SavePreferences persists the current boolean/sort preferences to settings.json.

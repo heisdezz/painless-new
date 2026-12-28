@@ -56,18 +56,30 @@ func (c *Controller) mobileCategory(snap Snapshot) components.SettingsCategory {
 						Keywords:    []string{"port", "lan", "network", "mobile", "51790"},
 						Stacked:     true,
 						Build: func(ctx *ui.Context) {
-							c.mu.Lock()
-							prev := c.mobilePortInput
-							box := components.TextBox(ctx, &c.mobilePortInput, components.TextBoxOptions{ReadOnly: !writable}).
-								FillWidth().Label("LAN port").Placeholder("51790")
-							c.mu.Unlock()
-							if box.Submitted() || c.mobilePortInput != prev {
-								if p, err := strconv.Atoi(strings.TrimSpace(c.mobilePortInput)); err == nil && p > 0 && p <= 65535 {
+							applyPort := func() {
+								c.mu.RLock()
+								raw := strings.TrimSpace(c.mobilePortInput)
+								c.mu.RUnlock()
+								if p, err := strconv.Atoi(raw); err == nil && p > 0 && p <= 65535 {
 									c.SetMobilePort(p)
 								} else {
 									c.notify("Invalid LAN port", components.ToastWarning)
 								}
 							}
+							ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+								ui.Box(ctx).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+									c.mu.Lock()
+									box := components.TextBox(ctx, &c.mobilePortInput, components.TextBoxOptions{ReadOnly: !writable}).
+										FillWidth().Label("LAN port").Placeholder("51790")
+									c.mu.Unlock()
+									if box.Submitted() {
+										applyPort()
+									}
+								})
+								components.Button(ctx, "Save Port", components.ButtonSecondary).
+									Disabled(!writable).
+									OnClick(applyPort)
+							})
 						},
 					},
 					{

@@ -29,6 +29,7 @@ func (a *App) attachMobileSync(opened domain.DriveInfo) {
 	a.mobile.SetDriveRoot(opened.Path)
 	a.mobile.SetStageDir(filepath.Join(opened.Path, ".painless", "mobile_stage"))
 	cfg := a.session.Config()
+	a.mobile.SetPort(cfg.MobileSync.Port)
 	a.mobile.SetToken(mobilesync.EnsureToken(cfg.MobileSync.Token))
 	if db := a.session.DB(); db != nil {
 		a.mobile.SetStore(newMobileStore(db))
@@ -49,6 +50,7 @@ func (a *App) SetMobileSyncEnabled(enabled bool) {
 			a.store.Notify("Connect a writable drive to start mobile sync", components.ToastWarning)
 			return
 		}
+		a.mobile.SetPort(a.session.Config().MobileSync.Port)
 		if err := a.mobile.Start(); err != nil {
 			a.store.Notify("Mobile sync server failed: "+err.Error(), components.ToastError)
 			return
@@ -80,7 +82,17 @@ func (a *App) SetMobileSyncPort(port int) {
 		return
 	}
 	a.session.UpdateConfig(cfg)
+	wasRunning := a.mobile.IsRunning()
+	prevPort := a.mobile.Port()
 	a.mobile.SetPort(port)
+	if wasRunning && prevPort != port {
+		a.mobile.Stop()
+		if err := a.mobile.Start(); err != nil {
+			a.store.Notify("Mobile sync restart failed: "+err.Error(), components.ToastError)
+		} else {
+			a.store.Notify("Mobile sync server restarted", components.ToastInfo)
+		}
+	}
 }
 
 // RegenerateMobileToken generates a new pairing token and persists it.
@@ -107,10 +119,13 @@ func (a *App) CopyMobileLanURL() {
 	}
 }
 
-// mobilePairingQR renders the pairing QR for the configured port using the
-// painless:// deep link so mobile scanners open the app directly.
+// mobilePairingQR renders the pairing QR using the live bound port when
+// running (or configured port when stopped) in a painless:// deep link.
 func (a *App) mobilePairingQR() ([]byte, error) {
-	port := a.mobilePort()
+	port := a.mobile.Port()
+	if port <= 0 {
+		port = a.mobilePort()
+	}
 	return mobilesync.GeneratePairingQR(mobilesync.PairingURI(port, a.mobile.Token()))
 }
 

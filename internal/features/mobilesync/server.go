@@ -500,6 +500,35 @@ func (s *Server) SetPort(port int) {
 	}
 }
 
+// Port returns the actual bound TCP port while running, or the configured
+// listen port while stopped.
+func (s *Server) Port() int {
+	if s == nil {
+		return DefaultPort
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ln != nil {
+		if addr, ok := s.ln.Addr().(*net.TCPAddr); ok && addr.Port != 0 {
+			return addr.Port
+		}
+	}
+	if s.port > 0 {
+		return s.port
+	}
+	return DefaultPort
+}
+
+// IsRunning reports whether the server listener is currently active.
+func (s *Server) IsRunning() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ln != nil
+}
+
 // Token returns the active bearer token.
 func (s *Server) Token() string {
 	return s.currentToken()

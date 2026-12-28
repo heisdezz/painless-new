@@ -92,3 +92,46 @@ func TestAppMobileServerInitializedBeforeSettingsWiring(t *testing.T) {
 		t.Fatalf("pairing QR after New: len=%d err=%v", len(qr), err)
 	}
 }
+
+func TestAppMobileSyncPortSyncAndRestart(t *testing.T) {
+	freePort := func() int {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		return p
+	}
+	port1, port2 := freePort(), freePort()
+	dir := t.TempDir()
+
+	a := New(Options{Detector: stubDetector{list: []domain.DriveInfo{{
+		ID: dir, Name: "D", Type: domain.DriveTypeExternal, Path: dir,
+	}}}})
+	defer a.Close()
+
+	a.SelectDrive(domain.DriveInfo{ID: dir, Name: "D", Type: domain.DriveTypeExternal, Path: dir})
+	a.SetMobileSyncPort(port1)
+	a.SetMobileSyncEnabled(true)
+	if got := a.mobile.Port(); got != port1 {
+		t.Fatalf("running port = %d, want %d", got, port1)
+	}
+
+	// Changing port while running must restart the listener on the new port.
+	a.SetMobileSyncPort(port2)
+	if got := a.mobile.Port(); got != port2 {
+		t.Fatalf("restarted port = %d, want %d", got, port2)
+	}
+
+	// Re-selecting the drive must apply the saved custom port to the server.
+	a.DisconnectDrive()
+	a.SelectDrive(domain.DriveInfo{ID: dir, Name: "D", Type: domain.DriveTypeExternal, Path: dir})
+	if got := a.mobile.Port(); got != port2 {
+		t.Fatalf("reattached port = %d, want %d", got, port2)
+	}
+	a.SetMobileSyncEnabled(true)
+	if got := a.mobile.Port(); got != port2 {
+		t.Fatalf("restarted after reattach port = %d, want %d", got, port2)
+	}
+}
