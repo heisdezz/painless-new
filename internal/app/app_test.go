@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"painless-new/internal/domain"
+	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/storage"
 )
 
@@ -348,5 +349,226 @@ func TestAppAlbumsNavigationAndLifecycle(t *testing.T) {
 	unplugSnap := a.Albums().Snapshot()
 	if unplugSnap.Drive != nil || len(unplugSnap.Summaries) != 0 {
 		t.Fatalf("expected albums detached after hot-unplug, got drive=%+v summaries=%d", unplugSnap.Drive, len(unplugSnap.Summaries))
+	}
+}
+
+func TestAppChangeAlbumLocationLoadsExistingOrCreatesEmptyDB(t *testing.T) {
+	dir := t.TempDir()
+
+	// Seed root DB with 1 item so we can prove switching leaves it behind.
+	rootDB, err := storage.Open(dir, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storage.NewMediaRepo(rootDB).InsertBatch(context.Background(), []domain.MediaItem{
+		{
+			FileHash:             "hash-root",
+			OriginalRelativePath: "root.jpg",
+			CurrentRelativePath:  "root.jpg",
+			FileSize:             1024,
+			MIMEType:             "image/jpeg",
+		},
+	}); err != nil {
+		_ = rootDB.Close()
+		t.Fatal(err)
+	}
+	_ = rootDB.Close()
+
+	// Seed ExistingAlbums/.media_library.db with 1 album and 1 item.
+	existingDir := filepath.Join(dir, "ExistingAlbums")
+	existingDB, err := storage.Open(existingDir, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	album, err := storage.NewAlbumRepo(existingDB).Create(context.Background(), domain.Album{
+		Name:         "Road Trip",
+		RelativePath: "ExistingAlbums/road-trip",
+	})
+	if err != nil {
+		_ = existingDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := storage.NewMediaRepo(existingDB).InsertBatch(context.Background(), []domain.MediaItem{
+		{
+			FileHash:             "hash-trip",
+			OriginalRelativePath: "ExistingAlbums/road-trip/trip.jpg",
+			CurrentRelativePath:  "ExistingAlbums/road-trip/trip.jpg",
+			FileSize:             2048,
+			MIMEType:             "image/jpeg",
+			AlbumID:              &album.ID,
+		},
+	}); err != nil {
+		_ = existingDB.Close()
+		t.Fatal(err)
+	}
+	_ = existingDB.Close()
+
+	drv := domain.DriveInfo{
+		ID:             dir,
+		Name:           "SwitchDrive",
+		Type:           domain.DriveTypeExternal,
+		Path:           dir,
+		FileSystem:     "exfat",
+		TotalBytes:     50 * 1024 * 1024 * 1024,
+		FreeBytes:      20 * 1024 * 1024 * 1024,
+		UsedPercentage: 60,
+	}
+	a := New(Options{Detector: stubDetector{list: []domain.DriveInfo{drv}}})
+	defer a.Close()
+
+	catChanged := make(chan struct{}, 4)
+	albChanged := make(chan struct{}, 4)
+	unsub := a.Store().Bus().Subscribe(func(evt Event) {
+		switch evt.Kind {
+		case EventCatalogChanged:
+			select {
+			case catChanged <- struct{}{}:
+			default:
+			}
+		case EventAlbumsChanged:
+			select {
+			case albChanged <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsub()
+
+	waitCatalogCount := func(want int) {
+		t.Helper()
+		deadline := time.NewTimer(2 * time.Second)
+		defer deadline.Stop()
+		for {
+			snap := a.Catalog().Snapshot()
+			if !snap.Loading && len(snap.Items) == want {
+				return
+			}
+			select {
+			case <-catChanged:
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for %d catalog items, got loading=%v len=%d", want, snap.Loading, len(snap.Items))
+			}
+		}
+	}
+	waitAlbumsCount := func(want int) {
+		t.Helper()
+		deadline := time.NewTimer(2 * time.Second)
+		defer deadline.Stop()
+		for {
+			snap := a.Albums().Snapshot()
+			if !snap.Loading && len(snap.Summaries) == want {
+				return
+			}
+			select {
+			case <-albChanged:
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for %d albums, got loading=%v len=%d", want, snap.Loading, len(snap.Summaries))
+			}
+		}
+	}
+
+	a.SelectDrive(drv)
+	waitCatalogCount(1)
+	if got := a.Session().LibraryRoot(); got != filepath.Clean(dir) {
+		t.Fatalf("initial LibraryRoot = %q, want %q", got, dir)
+	}
+
+	// Switch to a brand-new folder with no DB yet: should create & load empty DB there.
+	tt := ui.NewTester(a.View, 1024, 760)
+	if err := tt.Click("Discover"); err != nil {
+		t.Fatal(err)
+	}
+	emptyDir := filepath.Join(dir, "EmptyAlbums")
+	cfgEmpty := a.Session().Config()
+	cfgEmpty.AlbumLocation = "EmptyAlbums"
+	if err := a.ChangeAlbumLocation(cfgEmpty); err != nil {
+		t.Fatalf("ChangeAlbumLocation(EmptyAlbums): %v", err)
+	}
+	waitCatalogCount(0)
+	waitAlbumsCount(0)
+	if !storage.HasLibrary(emptyDir) {
+		t.Fatalf("expected empty .media_library.db created in %s", emptyDir)
+	}
+	if got := a.Session().LibraryRoot(); got != filepath.Clean(emptyDir) {
+		t.Fatalf("LibraryRoot = %q, want %q", got, emptyDir)
+	}
+	if got := a.Discover().Snapshot().CatalogCount; got != 0 {
+		t.Fatalf("discover CatalogCount = %d, want 0", got)
+	}
+	if saved, err := driveconfig.Load(dir); err != nil || saved.AlbumLocation != "EmptyAlbums" {
+		t.Fatalf("saved album_location = %+v (err=%v), want EmptyAlbums", saved.AlbumLocation, err)
+	}
+	if err := tt.Click("Home"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Albums: "+emptyDir) || !tt.HasText("Library connected — no media yet") {
+		t.Fatalf("expected dashboard to reflect empty EmptyAlbums DB, texts: %q", tt.Texts())
+	}
+
+	// Switch to ExistingAlbums which already has a DB: should load existing media & albums.
+	cfgExisting := a.Session().Config()
+	cfgExisting.AlbumLocation = "ExistingAlbums"
+	if err := a.ChangeAlbumLocation(cfgExisting); err != nil {
+		t.Fatalf("ChangeAlbumLocation(ExistingAlbums): %v", err)
+	}
+	waitCatalogCount(1)
+	waitAlbumsCount(1)
+	if got := a.Catalog().Snapshot().Items[0].Name(); got != "trip.jpg" {
+		t.Fatalf("catalog item = %q, want trip.jpg", got)
+	}
+	if got := a.Albums().Snapshot().Summaries[0].Album.Name; got != "Road Trip" {
+		t.Fatalf("album = %q, want Road Trip", got)
+	}
+	if got := a.Discover().Snapshot().CatalogCount; got != 1 {
+		t.Fatalf("discover CatalogCount = %d, want 1", got)
+	}
+
+	// Disconnect and re-select: must reopen ExistingAlbums/.media_library.db automatically.
+	a.DisconnectDrive()
+	a.SelectDrive(drv)
+	waitCatalogCount(1)
+	if got := a.Session().LibraryRoot(); got != filepath.Clean(existingDir) {
+		t.Fatalf("reopened LibraryRoot = %q, want %q", got, existingDir)
+	}
+	if got := a.Catalog().Snapshot().Items[0].Name(); got != "trip.jpg" {
+		t.Fatalf("reopened catalog item = %q, want trip.jpg", got)
+	}
+
+	// Switch back to default "albums" (no DB there yet): creates empty DB in albums/ and persists.
+	cfgDefault := a.Session().Config()
+	cfgDefault.AlbumLocation = driveconfig.DefaultAlbumLocation
+	if err := a.ChangeAlbumLocation(cfgDefault); err != nil {
+		t.Fatalf("ChangeAlbumLocation(albums): %v", err)
+	}
+	waitCatalogCount(0)
+	albumsDir := filepath.Join(dir, driveconfig.DefaultAlbumLocation)
+	if !storage.HasLibrary(albumsDir) {
+		t.Fatalf("expected empty DB created in %s", albumsDir)
+	}
+	a.DisconnectDrive()
+	a.SelectDrive(drv)
+	waitCatalogCount(0)
+	if got := a.Session().LibraryRoot(); got != filepath.Clean(albumsDir) {
+		t.Fatalf("reopened default LibraryRoot = %q, want %q", got, albumsDir)
+	}
+
+	// Switching to a folder with a corrupt DB must fail without disturbing current session/settings.
+	corruptDir := filepath.Join(dir, "CorruptAlbums")
+	if err := os.MkdirAll(corruptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptDir, storage.LibraryDBFilename), []byte("not a sqlite db"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgCorrupt := a.Session().Config()
+	cfgCorrupt.AlbumLocation = "CorruptAlbums"
+	if err := a.ChangeAlbumLocation(cfgCorrupt); err == nil {
+		t.Fatal("expected error switching to corrupt DB")
+	}
+	if got := a.Session().LibraryRoot(); got != filepath.Clean(albumsDir) {
+		t.Fatalf("after failed switch LibraryRoot = %q, want %q", got, albumsDir)
+	}
+	if saved, err := driveconfig.Load(dir); err != nil || saved.AlbumLocation != driveconfig.DefaultAlbumLocation {
+		t.Fatalf("after failed switch saved album_location = %q (err=%v), want %q", saved.AlbumLocation, err, driveconfig.DefaultAlbumLocation)
 	}
 }

@@ -69,10 +69,11 @@ type Controller struct {
 	IgnorePathPicker func(title, defaultPath string, directory bool) ([]string, error)
 
 	// Callbacks wired by internal/app
-	OnNotify       func(text, toastType string)
-	OnStateChanged func()
-	OnMediaChanged func()
-	OnConfigSaved  func(driveconfig.Settings)
+	OnNotify               func(text, toastType string)
+	OnStateChanged         func()
+	OnMediaChanged         func()
+	OnConfigSaved          func(driveconfig.Settings)
+	OnAlbumLocationChanged func(driveconfig.Settings) error
 }
 
 // NewController constructs an idle Discover controller.
@@ -370,6 +371,9 @@ func (c *Controller) StopScan() {
 }
 
 // SaveAlbumLocation validates and persists album_location to the drive's settings.json.
+// When OnAlbumLocationChanged is wired, it owns persisting cfg and reopening the
+// active library session against the chosen directory (loading an existing DB or
+// creating an empty one there).
 func (c *Controller) SaveAlbumLocation() {
 	c.mu.Lock()
 	if c.drive == nil || c.drive.ReadOnly {
@@ -379,17 +383,35 @@ func (c *Controller) SaveAlbumLocation() {
 	raw := strings.TrimSpace(c.albumInput)
 	if raw == "" {
 		raw = driveconfig.DefaultAlbumLocation
-	}
-	// Reject escaping paths.
-	if _, err := ValidateScanRoot(c.drive.Path, raw); err != nil {
-		c.mu.Unlock()
-		c.notify("Album folder must stay inside the active drive", components.ToastWarning)
-		return
+	} else {
+		rel, err := relativeInDrive(c.drive.Path, raw)
+		if err != nil {
+			c.mu.Unlock()
+			c.notify("Album folder must stay inside the active drive", components.ToastWarning)
+			return
+		}
+		if rel == "" {
+			c.mu.Unlock()
+			c.notify("Choose a subfolder for albums rather than the drive root", components.ToastWarning)
+			return
+		}
+		raw = rel
 	}
 	cfg := c.config
 	cfg.AlbumLocation = raw
 	drivePath := c.drive.Path
+	onChanged := c.OnAlbumLocationChanged
 	c.mu.Unlock()
+
+	if onChanged != nil {
+		if err := onChanged(cfg); err != nil {
+			c.mu.Lock()
+			c.albumInput = c.config.AlbumLocation
+			c.mu.Unlock()
+			c.emitChange()
+		}
+		return
+	}
 
 	if err := driveconfig.Save(drivePath, cfg); err != nil {
 		c.notify("Could not save album folder: "+err.Error(), components.ToastError)

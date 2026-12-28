@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -88,6 +89,7 @@ func New(opts Options) *App {
 			a.RefreshDashboardData(*active)
 		}
 	}
+	a.discover.OnAlbumLocationChanged = a.ChangeAlbumLocation
 	a.monitor = drives.NewMonitor(a.drives, drives.DefaultPollInterval, a.handleDrivesUpdate)
 	return a
 }
@@ -211,6 +213,16 @@ func (a *App) SelectDrive(d domain.DriveInfo) {
 		a.store.Notify(fmt.Sprintf("Could not open library on %s: %s", d.Name, err.Error()), components.ToastError)
 		return
 	}
+	a.attachSession(opened)
+	a.store.Navigate(domain.ScreenDashboard)
+	if opened.ReadOnly {
+		a.store.Notify(fmt.Sprintf("Opened %s (read-only)", opened.Name), components.ToastWarning)
+	} else {
+		a.store.Notify(fmt.Sprintf("Opened %s", opened.Name), components.ToastSuccess)
+	}
+}
+
+func (a *App) attachSession(opened domain.DriveInfo) {
 	a.session.OnClose(a.discover.CancelAndWait)
 	a.session.OnClose(a.catalog.CancelAndWait)
 	a.session.OnClose(a.albums.CancelAndWait)
@@ -218,13 +230,44 @@ func (a *App) SelectDrive(d domain.DriveInfo) {
 	a.catalog.Attach(&opened, a.session.DB(), a.session.Config())
 	a.attachAlbums(opened)
 	a.store.SetActiveDrive(opened)
-	a.store.Navigate(domain.ScreenDashboard)
 	a.RefreshDashboardData(opened)
-	if opened.ReadOnly {
-		a.store.Notify(fmt.Sprintf("Opened %s (read-only)", opened.Name), components.ToastWarning)
-	} else {
-		a.store.Notify(fmt.Sprintf("Opened %s", opened.Name), components.ToastSuccess)
+}
+
+// ChangeAlbumLocation switches the active library to cfg's album folder: if
+// that folder already contains .media_library.db it is loaded; otherwise an
+// empty migrated DB is created there. Every screen is re-attached immediately.
+func (a *App) ChangeAlbumLocation(cfg driveconfig.Settings) error {
+	active := a.session.Active()
+	if active == nil {
+		return fmt.Errorf("no active drive")
 	}
+	prevDir := filepath.Clean(a.session.Config().AlbumDir(active.Path))
+	nextDir := filepath.Clean(cfg.AlbumDir(active.Path))
+	if prevDir == nextDir {
+		if !active.ReadOnly {
+			if err := driveconfig.Save(active.Path, cfg); err != nil {
+				a.store.Notify("Could not save album folder: "+err.Error(), components.ToastError)
+				return err
+			}
+		}
+		a.session.UpdateConfig(cfg)
+		a.RefreshDashboardData(*active)
+		a.store.Notify("Album folder unchanged", components.ToastInfo)
+		return nil
+	}
+
+	opened, existed, err := a.session.SwitchLibraryRoot(cfg)
+	if err != nil {
+		a.store.Notify("Could not open library in album folder: "+err.Error(), components.ToastError)
+		return err
+	}
+	a.attachSession(opened)
+	if existed {
+		a.store.Notify(fmt.Sprintf("Loaded existing library from %s", cfg.AlbumLocation), components.ToastSuccess)
+	} else {
+		a.store.Notify(fmt.Sprintf("Created empty library in %s", cfg.AlbumLocation), components.ToastSuccess)
+	}
+	return nil
 }
 
 // RefreshDashboardData recomputes dashboard stats from the active catalog

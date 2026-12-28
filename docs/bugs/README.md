@@ -2,16 +2,14 @@
 
 Sequential bug tracker (`BUG-001`, `BUG-002`, ...) for Painless (`painless-new`).
 
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-28
 - **Tracker:** [Implementation Status](../implementation/status.md) · [Features](../features/README.md) · [App Flows](../flows/README.md)
 
 ## Bugs Index
 
-No bugs reported yet.
-
 | ID | Title | Severity | Status | Affected Feature | Affected Flow | Reported | Fixed |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| — | — | — | — | — | — | — | — |
+| [BUG-001](BUG-001-album-directory-db-switch.md) | Changing album directory did not reload or create its library DB | High | Fixed | [Portable Library](../features/portable-library-and-dashboard.md), [Discover](../features/discover-scanner-and-staging.md) | [Discover & Staging](../flows/discover-and-staging.md) | 2026-12-28 | 2026-12-28 |
 
 ## Status & Severity Legend
 

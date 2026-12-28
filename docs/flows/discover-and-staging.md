@@ -2,7 +2,7 @@
 
 - **Status:** Live
 - **Actor:** User / Scanner & Staging Workers
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-28
 - **Previous flow:** [Drive Onboarding](drive-onboarding.md)
 - **Next flow:** [Browse & Organize](browse-and-organize.md)
 - **Master map:** [App Flows](README.md) · [Implementation Status](../implementation/status.md)
@@ -17,10 +17,10 @@
 ### Step 1: Configure Album Folder & Ignore Rules *(Live)*
 
 - **Route / Trigger:** `ScreenDiscover` top configuration panels.
-- **Action:** User reviews or changes the target album folder (`albums/` by default, via native folder picker) and toggles ignorelist presets (`temp`, `cache`, `raw`, `backups`, `archive`) or custom path rules layered over protected defaults (`.media_library.db`, `.media_thumbnails/`, `.painless/`, hidden files, `lost+found`).
-- **Next / Branch:** Settings persist atomically to `<drive-root>/.painless/settings.json`.
+- **Action:** User reviews or changes the target album folder (`albums/` by default, via native folder picker or path input) and toggles ignorelist presets (`temp`, `cache`, `raw`, `backups`, `archive`) or custom path rules layered over protected defaults (`.media_library.db`, `.media_thumbnails/`, `.painless/`, hidden files, `lost+found`).
+- **Next / Branch:** Settings persist atomically to `<drive-root>/.painless/settings.json`. Changing the album folder checks `<drive>/<album_location>/.media_library.db` — loading it if present or creating an empty migrated DB there — and re-attaches Dashboard, Catalog, Albums, and Discover (toast reports loaded vs created; corrupt DBs leave the prior session intact).
 - **Feature:** `discover-scanner-and-staging` *(Done)*
-- **Known bugs:** None.
+- **Known bugs:** [BUG-001](../bugs/BUG-001-album-directory-db-switch.md) *(Fixed 2026-12-28)*.
 
 ### Step 2: Run Drive or Album Folder Scan *(Live)*
 

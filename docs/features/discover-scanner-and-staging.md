@@ -55,7 +55,7 @@ Wired end-to-end into the live **Discover & Staging** screen in Onevra with side
 
 ## Related bugs
 
-- None yet.
+- [BUG-001: Changing album directory did not reload or create its library DB](../bugs/BUG-001-album-directory-db-switch.md) — Fixed (2026-12-28).
 
 ## Limitations & follow-ups
 

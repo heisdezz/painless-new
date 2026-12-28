@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -143,5 +144,63 @@ func TestDiscoverPickersAndRemoveRule(t *testing.T) {
 	cfg2, err := driveconfig.Load(drive)
 	if err != nil || len(cfg2.IgnorePatterns) != 1 || cfg2.IgnorePatterns[0] != "DCIM/skip.jpg" {
 		t.Fatalf("expected DCIM/raw/ removed, got %+v (err=%v)", cfg2.IgnorePatterns, err)
+	}
+}
+
+func TestDiscoverSaveAlbumLocationNormalizesAndRevertsOnError(t *testing.T) {
+	drive := t.TempDir()
+	db, err := storage.Open(drive, storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctrl := NewController()
+	drv := domain.DriveInfo{ID: drive, Name: "NormDrive", Path: drive, Type: domain.DriveTypeExternal}
+	ctrl.Attach(&drv, db, driveconfig.Defaults())
+
+	var gotLocations []string
+	var failNext bool
+	ctrl.OnAlbumLocationChanged = func(cfg driveconfig.Settings) error {
+		gotLocations = append(gotLocations, cfg.AlbumLocation)
+		if failNext {
+			return errors.New("corrupt db")
+		}
+		ctrl.mu.Lock()
+		ctrl.config = cfg
+		ctrl.albumInput = cfg.AlbumLocation
+		ctrl.mu.Unlock()
+		return nil
+	}
+
+	// In-drive absolute path normalizes to drive-relative slash path.
+	ctrl.mu.Lock()
+	ctrl.albumInput = filepath.Join(drive, "media", "photos")
+	ctrl.mu.Unlock()
+	ctrl.SaveAlbumLocation()
+	if len(gotLocations) != 1 || gotLocations[0] != "media/photos" {
+		t.Fatalf("got locations %+v, want [media/photos]", gotLocations)
+	}
+
+	// Drive root itself is rejected without invoking callback.
+	ctrl.mu.Lock()
+	ctrl.albumInput = drive
+	ctrl.mu.Unlock()
+	ctrl.SaveAlbumLocation()
+	if len(gotLocations) != 1 {
+		t.Fatalf("expected drive root rejected, got locations %+v", gotLocations)
+	}
+
+	// Failed switch reverts albumInput to the previous active location.
+	failNext = true
+	ctrl.mu.Lock()
+	ctrl.albumInput = "broken"
+	ctrl.mu.Unlock()
+	ctrl.SaveAlbumLocation()
+	ctrl.mu.RLock()
+	input := ctrl.albumInput
+	ctrl.mu.RUnlock()
+	if input != "media/photos" {
+		t.Fatalf("albumInput after failed switch = %q, want media/photos", input)
 	}
 }

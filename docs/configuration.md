@@ -1,6 +1,6 @@
 # Configuration & On-Drive Layout
 
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-28
 - **Docs index:** [Documentation](README.md) · [Architecture](architecture.md) · [Implementation Status](implementation/status.md)
 
 ## Application Manifest (`mygo.json`)
@@ -39,7 +39,7 @@ Each drive owns its own portable config file so preferences like where albums li
 
 | Key | Type | Default | Description | Feature / Flow |
 | :--- | :--- | :--- | :--- | :--- |
-| `album_location` | `string` | `"albums"` | Relative (to drive root) or validated in-drive path where consolidated album folders live | [Discover & Staging](flows/discover-and-staging.md), [Browse & Organize](flows/browse-and-organize.md) |
+| `album_location` | `string` | `"albums"` | Relative (to drive root) or validated in-drive path where consolidated album folders live. When changed (or when a custom folder / `albums/.media_library.db` is configured), `.media_library.db` is resolved inside that folder — loading the existing DB if present or creating an empty one there. | [Discover & Staging](flows/discover-and-staging.md), [Browse & Organize](flows/browse-and-organize.md) |
 | `load_thumbs` | `bool` | `true` | Whether Catalog/Dashboard automatically generate and load thumbnails (disable on slow USB drives to browse metadata-only) | [Browse & Organize](flows/browse-and-organize.md), [Drive Onboarding](flows/drive-onboarding.md) |
 | `autoplay` | `bool` | `true` | Automatically start video playback when opening a video in the Viewer | [Media Viewing](flows/media-viewing.md) |
 | `video_muted` | `bool` | `false` | Start video playback muted by default | [Media Viewing](flows/media-viewing.md) |
