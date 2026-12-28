@@ -15,6 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"painless-new/internal/domain"
 )
 
 const (
@@ -217,12 +220,73 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	items, err := store.ListMedia(r.Context())
-	if err != nil {
-		http.Error(w, "list media: "+err.Error(), http.StatusInternalServerError)
+
+	q := r.URL.Query()
+	rawLimit := strings.TrimSpace(q.Get("limit"))
+	rawCursor := strings.TrimSpace(q.Get("cursor"))
+	rawSince := strings.TrimSpace(q.Get("since"))
+	rawAlbumID := strings.TrimSpace(q.Get("album_id"))
+
+	// Keep GET /api/media backwards-compatible when no pagination/delta params are sent.
+	if rawLimit == "" && rawCursor == "" && rawSince == "" && rawAlbumID == "" {
+		items, err := store.ListMedia(r.Context())
+		if err != nil {
+			http.Error(w, "list media: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if items == nil {
+			items = []domain.MediaItem{}
+		}
+		writeJSON(w, items)
 		return
 	}
-	writeJSON(w, items)
+
+	syncStore, ok := store.(SyncStore)
+	if !ok {
+		http.Error(w, "paginated sync unavailable", http.StatusNotImplemented)
+		return
+	}
+
+	var pq MediaPageQuery
+	if rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n <= 0 {
+			http.Error(w, "invalid limit", http.StatusBadRequest)
+			return
+		}
+		pq.Limit = n
+	}
+	if rawCursor != "" {
+		pq.Cursor = rawCursor
+	}
+	if rawSince != "" {
+		ts, err := time.Parse(time.RFC3339Nano, rawSince)
+		if err != nil {
+			http.Error(w, "invalid since timestamp (expected RFC3339)", http.StatusBadRequest)
+			return
+		}
+		utc := ts.UTC()
+		pq.Since = &utc
+	}
+	if rawAlbumID != "" {
+		id, err := strconv.ParseInt(rawAlbumID, 10, 64)
+		if err != nil || id <= 0 {
+			http.Error(w, "invalid album_id", http.StatusBadRequest)
+			return
+		}
+		pq.AlbumID = &id
+	}
+
+	page, err := syncStore.ListMediaPage(r.Context(), pq)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "invalid cursor") {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "list media page: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, page)
 }
 
 func (s *Server) handleThumbnail(w http.ResponseWriter, r *http.Request) {

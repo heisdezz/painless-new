@@ -3,10 +3,13 @@ package mobilesync
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +26,21 @@ type fakeStore struct {
 func (f *fakeStore) ListAlbums(ctx context.Context) ([]domain.Album, error) { return f.albums, nil }
 func (f *fakeStore) ListMedia(ctx context.Context) ([]domain.MediaItem, error) {
 	return f.media, nil
+}
+
+type fakeSyncStore struct {
+	fakeStore
+	page    MediaPage
+	lastQ   MediaPageQuery
+	pageErr error
+}
+
+func (f *fakeSyncStore) ListMediaPage(_ context.Context, q MediaPageQuery) (MediaPage, error) {
+	f.lastQ = q
+	if f.pageErr != nil {
+		return MediaPage{}, f.pageErr
+	}
+	return f.page, nil
 }
 
 func newTestServer(t *testing.T) *Server {
@@ -203,5 +221,55 @@ func TestNilServerAccessorsDoNotPanic(t *testing.T) {
 	s.Stop() // must not panic
 	if err := s.Start(); err == nil {
 		t.Fatal("nil Start must return an error")
+	}
+}
+
+func TestMobileServerMediaPaginationAndDelta(t *testing.T) {
+	s := newTestServer(t)
+	fs := &fakeSyncStore{
+		page: MediaPage{
+			Items:      []domain.MediaItem{{ID: 1, CurrentRelativePath: "a.jpg"}},
+			NextCursor: "2026-12-28T05:00:00.000Z,1",
+			HasMore:    true,
+			Total:      5,
+			Limit:      1,
+			DeletedIDs: []int64{9},
+			ServerTime: "2026-12-28T05:01:00.000Z",
+		},
+	}
+	s.SetStore(fs)
+	base := s.URL()
+
+	// Invalid query params return 400.
+	for _, query := range []string{"limit=0", "limit=abc", "since=not-a-time", "album_id=-2"} {
+		code, _, _ := do(t, "GET", base+"/api/media?"+query, "secret", "", nil)
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s: got %d, want 400", query, code)
+		}
+	}
+
+	// Valid paginated/delta query returns JSON envelope and passes parsed query.
+	since := "2026-12-28T04:00:00Z"
+	target := base + "/api/media?limit=1&album_id=7&cursor=" + url.QueryEscape("2026-12-28T04:30:00.000Z,2") + "&since=" + url.QueryEscape(since)
+	code, _, body := do(t, "GET", target, "secret", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("media page: got %d %s", code, body)
+	}
+	var got MediaPage
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("unmarshal MediaPage: %v (%s)", err, body)
+	}
+	if !got.HasMore || got.NextCursor != fs.page.NextCursor || got.Total != 5 || len(got.DeletedIDs) != 1 || got.DeletedIDs[0] != 9 {
+		t.Fatalf("unexpected MediaPage: %+v", got)
+	}
+	if fs.lastQ.Limit != 1 || fs.lastQ.AlbumID == nil || *fs.lastQ.AlbumID != 7 || fs.lastQ.Since == nil {
+		t.Fatalf("unexpected parsed query: %+v", fs.lastQ)
+	}
+
+	// Store invalid cursor error maps to 400.
+	fs.pageErr = errors.New("invalid cursor format")
+	code, _, _ = do(t, "GET", base+"/api/media?cursor=bad", "secret", "", nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid cursor: got %d, want 400", code)
 	}
 }
