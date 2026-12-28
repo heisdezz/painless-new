@@ -8,7 +8,7 @@ import (
 
 // View renders the Albums screen inside the Onevra shell content area.
 // It dispatches between the searchable album gallery and the selected album
-// detail view while keeping all four dialog overlay roots alive every frame.
+// detail view while keeping all dialog overlay roots alive every frame.
 // View performs zero disk, SQLite, or background I/O.
 func (c *Controller) View(ctx *ui.Context, topInset float32) {
 	snap := c.Snapshot()

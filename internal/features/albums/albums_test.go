@@ -899,7 +899,7 @@ func TestUIDetailViewWritableAndReadOnly(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, false)
 	alpha := env.seedAlbumAndFile(t, "Alpha", "albums/Alpha", "alpha desc")
-	env.seedAlbumAndFile(t, "Beta", "albums/Beta", "beta desc")
+	beta := env.seedAlbumAndFile(t, "Beta", "albums/Beta", "beta desc")
 	media := env.seedMedia(t, "hash-det-1", "albums/Alpha/photo.jpg", "image/jpeg", 2048, &alpha.ID)
 	if _, err := env.tagRepo.SetMediaTags(ctx, media.ID, []string{"Beach"}); err != nil {
 		t.Fatal(err)
@@ -920,40 +920,64 @@ func TestUIDetailViewWritableAndReadOnly(t *testing.T) {
 		env.ctrl.View(c, 0)
 	}, 1024, 760)
 
-	// Writable detail view assertions.
+	// Writable detail view: card shows only thumb + basic details; actions
+	// (Open / Move to… / Set tags / Delete) live in the right-click menu.
 	for _, want := range []string{
 		"Alpha",
 		"photo.jpg",
 		format.Bytes(2048),
 		"image",
-		"Beach",
-		"Move to…",
-		"Remove",
-		"Open",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing writable detail text %q, texts: %q", want, tt.Texts())
 		}
 	}
-	if _, ok := tt.Access("Tags for photo.jpg"); !ok {
-		t.Fatal("expected editable TagInput 'Tags for photo.jpg' in writable detail view")
+	for _, absent := range []string{"Beach", "Move to…", "Remove", "Open", "Tags for photo.jpg"} {
+		if _, ok := tt.Access(absent); ok {
+			t.Fatalf("expected %q absent from bare card (menu/modal only)", absent)
+		}
 	}
 
+	// Right-click menu: flat Open / Move to… / Set tags / Delete (no album list).
+	if err := tt.RightClick("photo.jpg"); err != nil {
+		t.Fatalf("right-click member card: %v (texts %q)", err, tt.Texts())
+	}
+	for _, want := range []string{"Open", "Move to…", "Set tags", "Delete"} {
+		if !tt.HasText(want) {
+			t.Fatalf("context menu missing %q, texts: %q", want, tt.Texts())
+		}
+	}
 	if err := tt.Click("Open"); err != nil {
-		t.Fatalf("click Open member: %v", err)
+		t.Fatalf("choose Open from menu: %v (texts %q)", err, tt.Texts())
 	}
 	if openedItem.ID != media.ID {
-		t.Fatalf("OnOpenItem got ID %d, want %d", openedItem.ID, media.ID)
+		t.Fatalf("menu Open got ID %d, want %d", openedItem.ID, media.ID)
 	}
 
-	// Edit tags inline via TagInput and verify persistence through controller.
+	// Set tags via modal: add Sunset to the draft, save, verify persistence.
+	if err := tt.RightClick("photo.jpg"); err != nil {
+		t.Fatalf("reopen menu for tags: %v", err)
+	}
+	if err := tt.Click("Set tags"); err != nil {
+		t.Fatalf("choose Set tags: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if _, ok := tt.Access("Tags for photo.jpg"); !ok {
+		t.Fatalf("expected TagInput in tags modal, texts: %q", tt.Texts())
+	}
+	if !tt.HasText("Beach") {
+		t.Fatalf("expected existing Beach tag in modal draft, texts: %q", tt.Texts())
+	}
 	if err := tt.Click("Tags for photo.jpg"); err != nil {
 		t.Fatalf("focus TagInput: %v", err)
 	}
 	tt.Type("Sunset")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	waitFor(t, "inline tag save", func() bool {
+	if err := tt.Click("Save tags"); err != nil {
+		t.Fatalf("click Save tags: %v (texts %q)", err, tt.Texts())
+	}
+	waitFor(t, "modal tag save", func() bool {
 		tags := env.ctrl.Snapshot().Tags[media.ID]
 		for _, tg := range tags {
 			if tg.Name == "Sunset" {
@@ -970,7 +994,38 @@ func TestUIDetailViewWritableAndReadOnly(t *testing.T) {
 		t.Fatalf("expected persisted tags [Beach Sunset], got %+v", dbTags)
 	}
 
-	// Switch to read-only drive and verify gallery New Album disabled and detail controls disabled with static tag badges.
+	// Move via context menu -> modal select Beta -> Move button.
+	if err := tt.RightClick("photo.jpg"); err != nil {
+		t.Fatalf("menu for move: %v", err)
+	}
+	if err := tt.Click("Move to…"); err != nil {
+		t.Fatalf("choose Move to: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("Move to album") {
+		t.Fatalf("expected move modal, texts: %q", tt.Texts())
+	}
+	if err := tt.Click("Select destination album…"); err != nil {
+		t.Fatalf("open move destination select: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("Beta (0 items)"); err != nil {
+		t.Fatalf("choose Beta in move modal: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("Move"); err != nil {
+		t.Fatalf("click Move in modal: %v (texts %q)", err, tt.Texts())
+	}
+	waitFor(t, "member moved to Beta", func() bool {
+		got, err := env.mediaRepo.GetByID(ctx, media.ID)
+		return err == nil && got.AlbumID != nil && *got.AlbumID == beta.ID
+	})
+	// Restore membership for the read-only half of this test.
+	if err := env.ctrl.MoveMediaToAlbum(ctx, media.ID, alpha.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch to read-only drive and verify gallery New Album disabled and detail menu items disabled.
 	roDrive := env.drive
 	roDrive.ReadOnly = true
 	env.ctrl.Attach(&roDrive, env.albumRepo, env.mediaRepo, env.tagRepo, env.cfg)
@@ -999,16 +1054,26 @@ func TestUIDetailViewWritableAndReadOnly(t *testing.T) {
 	})
 	tt.Frame()
 
-	// Static tag badges rendered, editable TagInput absent.
-	if !tt.HasText("Beach") || !tt.HasText("Sunset") {
-		t.Fatalf("expected static tag badges in read-only detail, texts: %q", tt.Texts())
-	}
+	// No editable TagInput anywhere; card context menu items are disabled.
 	if _, ok := tt.Access("Tags for photo.jpg"); ok {
 		t.Fatal("expected no editable TagInput in read-only detail")
 	}
+	if err := tt.RightClick("photo.jpg"); err != nil {
+		t.Fatalf("right-click read-only card: %v (texts %q)", err, tt.Texts())
+	}
+	// Assert all three before clicking anything: clicking the header
+	// "Delete" button would close the menu (press outside).
+	for _, label := range []string{"Delete", "Set tags", "Move to…"} {
+		if info, ok := tt.Access(label); !ok || !info.Disabled {
+			t.Fatalf("expected menu item %q disabled in read-only detail, ok=%t info=%+v", label, ok, info)
+		}
+	}
+	// Close the menu with Escape before header-button checks.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 
-	// Verify mutating buttons report Disabled and do not open dialogs or mutate in read-only detail.
-	for _, label := range []string{"Rename", "Merge", "Delete", "Remove", "Move photo.jpg to album"} {
+	// Verify header mutating buttons report Disabled and do not open dialogs.
+	for _, label := range []string{"Rename", "Merge", "Delete"} {
 		if info, ok := tt.Access(label); !ok || !info.Disabled {
 			t.Fatalf("expected %q disabled in read-only detail, ok=%t info=%+v", label, ok, info)
 		}

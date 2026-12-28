@@ -74,6 +74,12 @@ type Controller struct {
 	renameDesc      string
 	mergeOpen       bool
 	mergeTargetID   int64
+	moveOpen        bool
+	moveMediaID     int64
+	moveTargetID    int64
+	tagsOpen        bool
+	tagsMediaID     int64
+	tagsDraft       []string
 	deleteOpen      bool
 	deleteConfirmed bool
 
@@ -627,6 +633,90 @@ func (c *Controller) CloseDialogs() {
 	c.emitChange()
 }
 
+// OpenMoveDialog opens the move-to-album modal (from the card context
+// menu), preselecting any previously chosen target for the member.
+func (c *Controller) OpenMoveDialog(mediaID int64) {
+	c.mu.Lock()
+	if c.isReadOnlyLocked() {
+		c.mu.Unlock()
+		c.notify(readOnlyWarning, components.ToastWarning)
+		return
+	}
+	c.closeDialogsLocked()
+	c.moveMediaID = mediaID
+	c.moveTargetID = c.moveTargets[mediaID]
+	c.moveOpen = true
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// CloseMoveDialog closes only the move modal.
+func (c *Controller) CloseMoveDialog() {
+	c.mu.Lock()
+	c.moveOpen = false
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// SubmitMoveDialog moves the member to the selected album and closes.
+func (c *Controller) SubmitMoveDialog() {
+	c.mu.Lock()
+	id, target := c.moveMediaID, c.moveTargetID
+	c.moveOpen = false
+	if target > 0 {
+		c.moveTargets[id] = target
+	}
+	c.mu.Unlock()
+	if id > 0 && target > 0 {
+		c.SubmitMoveMember(id, target)
+	}
+	c.emitChange()
+}
+
+// OpenTagsDialog opens the member tag editor modal (from the card context
+// menu), seeding the draft from the cached member tags.
+func (c *Controller) OpenTagsDialog(mediaID int64) {
+	c.mu.Lock()
+	if c.isReadOnlyLocked() {
+		c.mu.Unlock()
+		c.notify(readOnlyWarning, components.ToastWarning)
+		return
+	}
+	c.closeDialogsLocked()
+	draft := slices.Clone(c.memberTags[mediaID])
+	if len(draft) == 0 {
+		for _, tg := range c.tags[mediaID] {
+			draft = append(draft, tg.Name)
+		}
+	}
+	c.tagsMediaID = mediaID
+	c.tagsDraft = draft
+	c.tagsOpen = true
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// CloseTagsDialog closes only the tag editor modal.
+func (c *Controller) CloseTagsDialog() {
+	c.mu.Lock()
+	c.tagsOpen = false
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// SubmitTagsDialog persists the modal draft via SubmitSaveTags and closes.
+func (c *Controller) SubmitTagsDialog() {
+	c.mu.Lock()
+	id := c.tagsMediaID
+	draft := slices.Clone(c.tagsDraft)
+	c.tagsOpen = false
+	c.mu.Unlock()
+	if id > 0 {
+		c.SubmitSaveTags(id, draft)
+	}
+	c.emitChange()
+}
+
 // CreateAlbum sanitizes the album name, ensures its folder exists under the drive's
 // configured album location, persists the DB row, and removes a newly created empty
 // folder if the DB insert fails.
@@ -1073,6 +1163,8 @@ func (c *Controller) closeDialogsLocked() {
 	c.createOpen = false
 	c.renameOpen = false
 	c.mergeOpen = false
+	c.tagsOpen = false
+	c.moveOpen = false
 	c.deleteOpen = false
 	c.deleteConfirmed = false
 }

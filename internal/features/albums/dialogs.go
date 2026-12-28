@@ -10,13 +10,15 @@ import (
 	"painless-new/internal/lib/format"
 )
 
-// buildDialogs keeps all four Onevra dialog overlay roots built every frame,
+// buildDialogs keeps all six Onevra dialog overlay roots built every frame,
 // regardless of whether they are open or which subview is active.
 func (c *Controller) buildDialogs(ctx *ui.Context, snap Snapshot) {
 	c.buildCreateDialog(ctx, snap)
 	c.buildRenameDialog(ctx, snap)
 	c.buildMergeDialog(ctx, snap)
 	c.buildDeleteDialog(ctx, snap)
+	c.buildTagsDialog(ctx, snap)
+	c.buildMoveDialog(ctx, snap)
 }
 
 func (c *Controller) buildCreateDialog(ctx *ui.Context, snap Snapshot) {
@@ -264,6 +266,152 @@ func (c *Controller) buildDeleteDialog(ctx *ui.Context, snap Snapshot) {
 						c.SubmitDelete()
 					}
 				})
+			})
+		})
+	})
+}
+
+func (c *Controller) buildTagsDialog(ctx *ui.Context, snap Snapshot) {
+	t := ctx.Theme()
+
+	c.mu.Lock()
+	openPtr := &c.tagsOpen
+	draftPtr := &c.tagsDraft
+	mediaID := c.tagsMediaID
+	c.mu.Unlock()
+
+	name := ""
+	for _, member := range snap.Media {
+		if member.ID == mediaID {
+			name = member.Name()
+			break
+		}
+	}
+
+	ctx.Key("edit-tags-dialog")
+	components.Dialog(ctx, openPtr, components.DialogOptions{Label: "Set Tags"}, func(_ ui.Element) {
+		ui.Column(ctx).FillWidth().Gap(14).Children(func() {
+			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				components.Text(ctx, "Set tags").FontSize(16).Bold().TextColor(t.Text)
+				ui.Spacer(ctx)
+				components.IconButton(ctx, lucide.X(), "Close", components.IconButtonPlain).OnClick(c.CloseTagsDialog)
+			})
+
+			if name != "" {
+				components.Text(ctx, name).FontSize(12).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			}
+			components.Text(ctx, "Tags are saved to the catalog when you save. Press Enter in the field to add a tag.").
+				FontSize(12).
+				TextColor(t.TextMuted)
+
+			ctx.Key("edit-tags-input")
+			ui.Box(ctx).FillWidth().MinWidth(0).Children(func() {
+				tagCtrl := components.TagInput(ctx, draftPtr)
+				tagCtrl.Label("Tags for " + name)
+				tagCtrl.Placeholder("Add tag…")
+				tagCtrl.FillWidth()
+			})
+
+			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Spacer(ctx)
+				components.Button(ctx, "Cancel", components.ButtonOutline).OnClick(c.CloseTagsDialog)
+				components.Button(ctx, "Save tags", components.ButtonPrimary).
+					Disabled(snap.ReadOnly).
+					OnClick(c.SubmitTagsDialog)
+			})
+		})
+	})
+}
+
+func (c *Controller) buildMoveDialog(ctx *ui.Context, snap Snapshot) {
+	t := ctx.Theme()
+
+	c.mu.Lock()
+	openPtr := &c.moveOpen
+	mediaID := c.moveMediaID
+	c.mu.Unlock()
+
+	name := ""
+	for _, member := range snap.Media {
+		if member.ID == mediaID {
+			name = member.Name()
+			break
+		}
+	}
+	var albumID int64
+	if snap.SelectedAlbum != nil {
+		albumID = snap.SelectedAlbum.ID
+	}
+	destinations := otherAlbums(snap.Summaries, albumID)
+
+	ctx.Key("move-member-dialog")
+	components.Dialog(ctx, openPtr, components.DialogOptions{Label: "Move to Album"}, func(_ ui.Element) {
+		ui.Column(ctx).FillWidth().Gap(14).Children(func() {
+			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				components.Text(ctx, "Move to album").FontSize(16).Bold().TextColor(t.Text)
+				ui.Spacer(ctx)
+				components.IconButton(ctx, lucide.X(), "Close", components.IconButtonPlain).OnClick(c.CloseMoveDialog)
+			})
+
+			if name != "" {
+				components.Text(ctx, name).FontSize(12).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			}
+			components.Text(ctx, "Reassigns this item to another album in the catalog. The file on disk does not move.").
+				FontSize(12).
+				TextColor(t.TextMuted)
+
+			c.mu.RLock()
+			targetID := c.moveTargetID
+			c.mu.RUnlock()
+			targetLabel := "Select destination album…"
+			for _, dest := range destinations {
+				if dest.Album.ID == targetID {
+					targetLabel = dest.Album.Name
+					break
+				}
+			}
+			if targetLabel == "Select destination album…" {
+				targetID = 0
+			}
+
+			ui.Column(ctx).FillWidth().Gap(6).Children(func() {
+				components.Text(ctx, "Destination album").FontSize(12).FontWeight(600).TextColor(t.Text)
+				if len(destinations) == 0 {
+					components.Text(ctx, "No other albums are available.").
+						FontSize(12).
+						TextColor(t.TextMuted)
+				} else {
+					ctx.Key("move-target-select")
+					ui.Box(ctx).FillWidth().Children(func() {
+						sel := components.Select(ctx, &targetID)
+						sel.Trigger.FillWidth().Label("Destination album").Disabled(snap.ReadOnly).Children(func() {
+							components.Text(ctx, targetLabel).SingleLine().Ellipsis("…")
+						})
+						sel.Popup(func(panel ui.Element) {
+							panel.MinWidth(240)
+							for _, dest := range destinations {
+								dest := dest
+								item := sel.Item(dest.Album.ID)
+								item.Children(func() {
+									components.Text(ctx, fmt.Sprintf("%s (%s)", dest.Album.Name, formatItemCount(dest.ItemCount))).SingleLine()
+								})
+							}
+						})
+						if sel.Trigger.Changed() {
+							c.mu.Lock()
+							c.moveTargetID = targetID
+							c.mu.Unlock()
+						}
+					})
+				}
+			})
+
+			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Spacer(ctx)
+				components.Button(ctx, "Cancel", components.ButtonOutline).OnClick(c.CloseMoveDialog)
+				components.Button(ctx, "Move", components.ButtonPrimary).
+					Disabled(snap.ReadOnly || targetID <= 0 || len(destinations) == 0).
+					OnClick(c.SubmitMoveDialog)
 			})
 		})
 	})
