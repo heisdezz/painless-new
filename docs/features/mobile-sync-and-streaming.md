@@ -51,6 +51,7 @@ Adds the token-authenticated LAN HTTP server that exposes the active drive to a 
 ## Related bugs
 
 - [BUG-003](../bugs/BUG-003-lan-pairing-address-and-token.md) — LAN pairing showed 127.0.0.1 (unreachable) and QR carried no pairing token (Fixed)
+- [BUG-004](../bugs/BUG-004-pairing-dialog-nil-mobile-server.md) — Pairing QR dialog crashed on nil mobile server (init-order) (Fixed)
 
 ## Limitations & follow-ups
 

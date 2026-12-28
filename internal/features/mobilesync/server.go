@@ -99,6 +99,9 @@ func (s *Server) SetStageDir(dir string) {
 // the server reachable from a phone on the same LAN; URL reports the
 // primary LAN address for pairing.
 func (s *Server) Start() error {
+	if s == nil {
+		return errors.New("mobile sync server not initialized")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ln != nil {
@@ -118,6 +121,9 @@ func (s *Server) Start() error {
 // Stop shuts the server down and waits for in-flight requests to finish.
 // It is safe to call multiple times and before/after Start.
 func (s *Server) Stop() {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	ln := s.ln
 	s.ln = nil
@@ -137,6 +143,9 @@ func (s *Server) Stop() {
 // LAN address (http://<lan-ip>:PORT), falling back to loopback when no
 // LAN address exists. Empty while the server is stopped.
 func (s *Server) URL() string {
+	if s == nil {
+		return ""
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ln == nil {
@@ -347,6 +356,9 @@ func tokensEqual(a, b string) bool {
 
 // currentToken returns the active bearer token.
 func (s *Server) currentToken() string {
+	if s == nil {
+		return ""
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.token

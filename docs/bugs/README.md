@@ -15,6 +15,8 @@ Sequential bug tracker (`BUG-001`, `BUG-002`, ...) for Painless (`painless-new`)
 
 | [BUG-003](BUG-003-lan-pairing-address-and-token.md) | LAN pairing showed 127.0.0.1 (unreachable) and QR carried no pairing token | High | Fixed | [Mobile Sync](../features/mobile-sync-and-streaming.md) | [Backup, Sync & Exit](../flows/backup-sync-and-exit.md) | 2026-12-28 | 2026-12-28 |
 
+| [BUG-004](BUG-004-pairing-dialog-nil-mobile-server.md) | Pairing QR dialog crashed on nil mobile server (init-order) | High | Fixed | [Mobile Sync](../features/mobile-sync-and-streaming.md) | [Backup, Sync & Exit](../flows/backup-sync-and-exit.md) | 2026-12-28 | 2026-12-28 |
+
 ## Status & Severity Legend
 
 - **Status:** `Open` · `In Progress` · `Fixed` · `Won't Fix`

@@ -191,3 +191,17 @@ func TestMobileServerPortInUse(t *testing.T) {
 		t.Fatal("expected port conflict error")
 	}
 }
+
+func TestNilServerAccessorsDoNotPanic(t *testing.T) {
+	var s *Server
+	if got := s.Token(); got != "" {
+		t.Fatalf("nil Token = %q, want empty", got)
+	}
+	if got := s.URL(); got != "" {
+		t.Fatalf("nil URL = %q, want empty", got)
+	}
+	s.Stop() // must not panic
+	if err := s.Start(); err == nil {
+		t.Fatal("nil Start must return an error")
+	}
+}

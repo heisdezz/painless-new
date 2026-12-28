@@ -74,3 +74,21 @@ func TestAppMobileSyncServer(t *testing.T) {
 		t.Fatalf("expected server stopped, url=%s", a.mobile.URL())
 	}
 }
+
+// Regression (BUG-004): settings wiring captures a.mobile.Token as a
+// method value; the server must exist before initSettings runs, or the
+// pairing dialog panics on a nil receiver when it reads the token.
+func TestAppMobileServerInitializedBeforeSettingsWiring(t *testing.T) {
+	a := New(Options{})
+	defer a.Close()
+	if a.mobile == nil {
+		t.Fatal("mobile server nil after New: settings method values captured a nil receiver")
+	}
+	if tok := a.mobile.Token(); tok == "" {
+		t.Fatal("expected auto-generated token after New")
+	}
+	qr, err := a.mobilePairingQR()
+	if err != nil || len(qr) == 0 {
+		t.Fatalf("pairing QR after New: len=%d err=%v", len(qr), err)
+	}
+}

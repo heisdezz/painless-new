@@ -116,6 +116,9 @@ func New(opts Options) *App {
 		}
 	}
 	a.dashboard.OnOpenItem = a.openViewer
+	// Create the mobile server before wiring settings callbacks that
+	// capture it (PairingTokenFn is a method value on a.mobile).
+	a.mobile = a.newMobileServer()
 	a.initAlbums()
 	a.initPalette()
 	a.initSettings()
@@ -128,7 +131,6 @@ func New(opts Options) *App {
 	}
 	a.discover.OnAlbumLocationChanged = a.ChangeAlbumLocation
 	a.monitor = drives.NewMonitor(a.drives, drives.DefaultPollInterval, a.handleDrivesUpdate)
-	a.mobile = a.newMobileServer()
 	return a
 }
 
