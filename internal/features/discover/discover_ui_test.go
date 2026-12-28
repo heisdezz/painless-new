@@ -105,25 +105,37 @@ func TestDiscoverPickersAndRemoveRule(t *testing.T) {
 		}
 	}
 
-	ctrl.PickAlbumFolder()
-	waitChange()
-	if got := ctrl.Snapshot().Config.AlbumLocation; got != "LibraryAlbums" {
-		t.Fatalf("album_location = %q, want LibraryAlbums", got)
+	waitUntil := func(desc string, pred func() bool) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for !pred() {
+			if time.Now().After(dl) {
+				t.Fatalf("timed out waiting for %s", desc)
+			}
+			waitChange()
+		}
 	}
+
+	ctrl.PickAlbumFolder()
+	waitUntil("album_location == LibraryAlbums", func() bool {
+		return ctrl.Snapshot().Config.AlbumLocation == "LibraryAlbums"
+	})
 
 	ctrl.PickScanSubfolder()
-	waitChange()
-	ctrl.mu.RLock()
-	sub := ctrl.scanSubfolder
-	ctrl.mu.RUnlock()
-	if sub != "DCIM" {
-		t.Fatalf("scanSubfolder = %q, want DCIM", sub)
-	}
+	waitUntil("scanSubfolder == DCIM", func() bool {
+		ctrl.mu.RLock()
+		defer ctrl.mu.RUnlock()
+		return ctrl.scanSubfolder == "DCIM"
+	})
 
 	ctrl.PickIgnorePaths(true)
-	waitChange()
+	waitUntil("DCIM/raw/ ignore rule", func() bool {
+		return len(ctrl.Snapshot().Config.IgnorePatterns) >= 1
+	})
 	ctrl.PickIgnorePaths(false)
-	waitChange()
+	waitUntil("DCIM/skip.jpg ignore rule", func() bool {
+		return len(ctrl.Snapshot().Config.IgnorePatterns) >= 2
+	})
 
 	cfg, err := driveconfig.Load(drive)
 	if err != nil {

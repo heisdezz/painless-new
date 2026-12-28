@@ -17,22 +17,15 @@ func (d *DB) Stats(ctx context.Context) (domain.LibraryStats, error) {
 	if d == nil || d.db == nil {
 		return s, nil
 	}
-	queries := []struct {
-		q    string
-		dest *int64
-	}{
-		{"SELECT COUNT(*) FROM media_items", &s.TotalItems},
-		{"SELECT COUNT(*) FROM albums", &s.TotalAlbums},
-		{"SELECT COUNT(*) FROM tags", &s.TotalTags},
-		{"SELECT COALESCE(SUM(file_size),0) FROM media_items", &s.LibraryBytes},
+	if err := d.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM albums").Scan(&s.TotalAlbums); err != nil {
+		return s, fmt.Errorf("stats query: %w", err)
 	}
-	for _, tc := range queries {
-		if err := d.db.QueryRowContext(ctx, tc.q).Scan(tc.dest); err != nil {
-			return s, fmt.Errorf("stats query: %w", err)
-		}
+	if err := d.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tags").Scan(&s.TotalTags); err != nil {
+		return s, fmt.Errorf("stats query: %w", err)
 	}
 
-	// Breakdown by media kind in Go so MIME parsing matches domain rules.
+	// Single scan over media_items computes TotalItems, LibraryBytes, and the
+	// kind breakdown in Go so MIME parsing matches domain rules without extra scans.
 	rows, err := d.db.QueryContext(ctx, "SELECT mime_type, COUNT(*), COALESCE(SUM(file_size),0) FROM media_items GROUP BY mime_type")
 	if err != nil {
 		return s, fmt.Errorf("kind breakdown: %w", err)
@@ -45,6 +38,8 @@ func (d *DB) Stats(ctx context.Context) (domain.LibraryStats, error) {
 			_ = rows.Close()
 			return s, err
 		}
+		s.TotalItems += count
+		s.LibraryBytes += bytes
 		k := domain.ClassifyMediaKind(mime)
 		b := byKind[k]
 		if b == nil {
@@ -65,41 +60,45 @@ func (d *DB) Stats(ctx context.Context) (domain.LibraryStats, error) {
 		}
 	}
 
-	// Top-level folders by bytes (first path segment), for the treemap.
-	folderRows, err := d.db.QueryContext(ctx, `
-		SELECT CASE WHEN instr(current_relative_path,'/')>0
-			THEN substr(current_relative_path,1,instr(current_relative_path,'/')-1)
-			ELSE '.' END AS folder, COUNT(*), COALESCE(SUM(file_size),0)
-		FROM media_items GROUP BY folder ORDER BY 3 DESC LIMIT 8`)
-	if err != nil {
-		return s, fmt.Errorf("folder sizes: %w", err)
-	}
-	defer func() { _ = folderRows.Close() }()
-	for folderRows.Next() {
-		var f domain.FolderSize
-		if err := folderRows.Scan(&f.Name, &f.Count, &f.Bytes); err != nil {
+	if s.TotalItems > 0 {
+		// Top-level folders by bytes (first path segment), for the treemap.
+		folderRows, err := d.db.QueryContext(ctx, `
+			SELECT CASE WHEN instr(current_relative_path,'/')>0
+				THEN substr(current_relative_path,1,instr(current_relative_path,'/')-1)
+				ELSE '.' END AS folder, COUNT(*), COALESCE(SUM(file_size),0)
+			FROM media_items GROUP BY folder ORDER BY 3 DESC LIMIT 8`)
+		if err != nil {
+			return s, fmt.Errorf("folder sizes: %w", err)
+		}
+		defer func() { _ = folderRows.Close() }()
+		for folderRows.Next() {
+			var f domain.FolderSize
+			if err := folderRows.Scan(&f.Name, &f.Count, &f.Bytes); err != nil {
+				return s, err
+			}
+			if strings.TrimSpace(f.Name) == "" {
+				f.Name = "."
+			}
+			s.TopFolders = append(s.TopFolders, f)
+		}
+		if err := folderRows.Err(); err != nil {
 			return s, err
 		}
-		if strings.TrimSpace(f.Name) == "" {
-			f.Name = "."
+
+		recent, err := d_recentMedia(ctx, d.db, 8)
+		if err != nil {
+			return s, err
 		}
-		s.TopFolders = append(s.TopFolders, f)
-	}
-	if err := folderRows.Err(); err != nil {
-		return s, err
+		s.Recent = recent
 	}
 
-	// Recent media and albums (metadata-only until slice 4 thumbnails).
-	recent, err := d_recentMedia(ctx, d.db, 8)
-	if err != nil {
-		return s, err
+	if s.TotalAlbums > 0 {
+		albums, err := d_recentAlbums(ctx, d.db, 8)
+		if err != nil {
+			return s, err
+		}
+		s.RecentAlbums = albums
 	}
-	s.Recent = recent
-	albums, err := d_recentAlbums(ctx, d.db, 8)
-	if err != nil {
-		return s, err
-	}
-	s.RecentAlbums = albums
 	return s, nil
 }
 

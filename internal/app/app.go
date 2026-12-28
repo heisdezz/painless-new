@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -54,6 +55,9 @@ type App struct {
 
 	toastMu       sync.Mutex
 	pendingToasts []ToastMessage
+
+	statsGen atomic.Uint64
+	statsWG  sync.WaitGroup
 }
 
 // Options configures App construction for production or headless tests.
@@ -327,6 +331,7 @@ func (a *App) attachSession(opened domain.DriveInfo) {
 	a.session.OnClose(a.catalog.CancelAndWait)
 	a.session.OnClose(a.albums.CancelAndWait)
 	a.session.OnClose(a.viewer.CancelAndWait)
+	a.session.OnClose(a.cancelDashboardStatsAndWait)
 	a.discover.Attach(&opened, a.session.DB(), a.session.Config())
 	a.catalog.Attach(&opened, a.session.DB(), a.session.Config())
 	a.viewer.Attach(&opened, a.session.DB(), a.session.Config(), a.catalog.Throttler())
@@ -334,7 +339,40 @@ func (a *App) attachSession(opened domain.DriveInfo) {
 	a.attachMobileSync(opened)
 	a.attachAlbums(opened)
 	a.store.SetActiveDrive(opened)
-	a.RefreshDashboardData(opened)
+	a.RefreshDashboardDataAsync(opened)
+}
+
+func (a *App) cancelDashboardStatsAndWait() {
+	a.statsGen.Add(1)
+	a.statsWG.Wait()
+}
+
+// RefreshDashboardDataAsync shows the dashboard immediately in a loading state
+// and computes stats off the UI thread so selecting a drive never freezes.
+func (a *App) RefreshDashboardDataAsync(opened domain.DriveInfo) {
+	gen := a.statsGen.Add(1)
+	a.dashboard.SetLoading(&opened, a.session.Config())
+	a.store.Bus().Publish(Event{Kind: EventDashboardChanged})
+
+	a.statsWG.Add(1)
+	go func() {
+		defer a.statsWG.Done()
+		stats, err := a.session.Stats()
+		if a.statsGen.Load() != gen {
+			return
+		}
+		if err != nil {
+			a.dashboard.Set(&opened, a.session.Config(), domain.LibraryStats{})
+			a.store.Notify("Could not read library stats: "+err.Error(), components.ToastError)
+			a.store.Bus().Publish(Event{Kind: EventDashboardChanged})
+			return
+		}
+		if active := a.session.Active(); active != nil {
+			opened = *active
+		}
+		a.dashboard.Set(&opened, a.session.Config(), stats)
+		a.store.Bus().Publish(Event{Kind: EventDashboardChanged})
+	}()
 }
 
 // ChangeAlbumLocation switches the active library to cfg's album folder: if

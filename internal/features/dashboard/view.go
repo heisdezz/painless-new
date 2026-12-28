@@ -67,6 +67,13 @@ func (c *Controller) View(ctx *ui.Context, topInset float32) {
 			})
 
 			if stats.IsEmpty() {
+				if c.Loading() {
+					ui.Row(ctx).FillWidth().Padding(32).Center().Gap(10).Children(func() {
+						components.ProgressRing(ctx, -1).Label("Loading library stats")
+						components.Text(ctx, "Loading library stats…").FontSize(13).TextColor(t.TextMuted)
+					})
+					return
+				}
 				emptyLibrary(ctx, drive, c)
 				return
 			}

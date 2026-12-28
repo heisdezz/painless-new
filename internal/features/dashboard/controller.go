@@ -17,10 +17,11 @@ import (
 // Controller retains dashboard snapshot data and chart interaction state
 // across rebuilds. Safe for concurrent Set (background refresh) and View.
 type Controller struct {
-	mu     sync.RWMutex
-	drive  *domain.DriveInfo
-	config driveconfig.Settings
-	stats  domain.LibraryStats
+	mu      sync.RWMutex
+	drive   *domain.DriveInfo
+	config  driveconfig.Settings
+	stats   domain.LibraryStats
+	loading bool
 
 	treeState  treemap.State
 	chartState chart.State
@@ -48,8 +49,32 @@ func (c *Controller) Set(drive *domain.DriveInfo, cfg driveconfig.Settings, stat
 	}
 	c.config = cfg
 	c.stats = stats
+	c.loading = false
 	// Chart/treemap state keys on slice IDs; reset selection on drive change
 	// is unnecessary — IDs are stable kinds/folders.
+}
+
+// SetLoading transitions the dashboard to a loading state for drive while
+// clearing prior stats so the UI renders immediately without stale data.
+func (c *Controller) SetLoading(drive *domain.DriveInfo, cfg driveconfig.Settings) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if drive != nil {
+		cp := *drive
+		c.drive = &cp
+	} else {
+		c.drive = nil
+	}
+	c.config = cfg
+	c.stats = domain.LibraryStats{}
+	c.loading = drive != nil
+}
+
+// Loading reports whether initial dashboard stats are still being computed.
+func (c *Controller) Loading() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.loading
 }
 
 // UpdateDrive refreshes header metadata (capacity, read-only) from a fresh

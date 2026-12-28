@@ -142,8 +142,16 @@ func (c *Controller) Attach(drive *domain.DriveInfo, db *storage.DB, cfg driveco
 		_ = c.staging.LoadJournal(drive.Path)
 		c.mu.Lock()
 		c.hasJournal = len(c.staging.Journal()) > 0
+		repo := c.mediaRepo
 		c.mu.Unlock()
-		c.refreshCatalogCount()
+		if repo != nil {
+			c.wg.Add(1)
+			go func() {
+				defer c.wg.Done()
+				c.refreshCatalogCount()
+				c.emitChange()
+			}()
+		}
 	}
 	c.emitChange()
 }

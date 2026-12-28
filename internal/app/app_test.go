@@ -62,6 +62,8 @@ func TestAppSelectNavigateAndDisconnect(t *testing.T) {
 	if a.Session().Active() == nil || a.Session().Active().ID != dir {
 		t.Fatalf("expected active session for %q, got %+v", dir, a.Session().Active())
 	}
+	a.statsWG.Wait()
+	tt.Frame()
 	if !tt.HasText("Library connected — no media yet") {
 		t.Fatalf("expected dashboard empty-library state, texts: %q", tt.Texts())
 	}
@@ -500,9 +502,11 @@ func TestAppChangeAlbumLocationLoadsExistingOrCreatesEmptyDB(t *testing.T) {
 	if saved, err := driveconfig.Load(dir); err != nil || saved.AlbumLocation != "EmptyAlbums" {
 		t.Fatalf("saved album_location = %+v (err=%v), want EmptyAlbums", saved.AlbumLocation, err)
 	}
+	a.statsWG.Wait()
 	if err := tt.Click("Home"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
 	if !tt.HasText("Albums: "+emptyDir) || !tt.HasText("Library connected — no media yet") {
 		t.Fatalf("expected dashboard to reflect empty EmptyAlbums DB, texts: %q", tt.Texts())
 	}
@@ -521,8 +525,15 @@ func TestAppChangeAlbumLocationLoadsExistingOrCreatesEmptyDB(t *testing.T) {
 	if got := a.Albums().Snapshot().Summaries[0].Album.Name; got != "Road Trip" {
 		t.Fatalf("album = %q, want Road Trip", got)
 	}
-	if got := a.Discover().Snapshot().CatalogCount; got != 1 {
-		t.Fatalf("discover CatalogCount = %d, want 1", got)
+	deadlineCat := time.NewTimer(2 * time.Second)
+	defer deadlineCat.Stop()
+	for a.Discover().Snapshot().CatalogCount != 1 {
+		select {
+		case <-deadlineCat.C:
+			t.Fatalf("discover CatalogCount = %d, want 1", a.Discover().Snapshot().CatalogCount)
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 
 	// Disconnect and re-select: must reopen ExistingAlbums/.media_library.db automatically.
