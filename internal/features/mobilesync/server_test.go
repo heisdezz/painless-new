@@ -158,6 +158,53 @@ func TestMobileServerThumbnail(t *testing.T) {
 	}
 }
 
+type fakeThumbStore struct {
+	fakeStore
+	gotHash string
+	data    []byte
+	err     error
+}
+
+func (f *fakeThumbStore) GenerateThumbnail(_ context.Context, fileHash string) ([]byte, error) {
+	f.gotHash = fileHash
+	return f.data, f.err
+}
+
+func TestMobileServerThumbnailOnDemandGeneration(t *testing.T) {
+	s := newTestServer(t)
+	base := s.URL()
+
+	// Missing file without ThumbProvider still returns 404.
+	code, _, _ := do(t, "GET", base+"/thumbnail/zz/missinghash.webp", "secret", "", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("missing without provider: got %d, want 404", code)
+	}
+
+	// With ThumbProvider, cache miss generates and returns 200 with bytes.
+	ts := &fakeThumbStore{data: []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}}
+	s.SetStore(ts)
+	code, hdr, body := do(t, "GET", base+"/thumbnail/de/deadbeef1234.webp", "secret", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("on-demand thumbnail: got %d %q", code, body)
+	}
+	if ts.gotHash != "deadbeef1234" {
+		t.Fatalf("gotHash = %q, want deadbeef1234", ts.gotHash)
+	}
+	if ct := hdr.Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("Content-Type = %q, want image/jpeg", ct)
+	}
+	if len(body) != len(ts.data) {
+		t.Fatalf("body len = %d, want %d", len(body), len(ts.data))
+	}
+
+	// Generator error returns 404 cleanly so mobile shows a placeholder.
+	ts.err = errors.New("unsupported")
+	code, _, _ = do(t, "GET", base+"/thumbnail/de/failhash.webp", "secret", "", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("generator error: got %d, want 404", code)
+	}
+}
+
 func TestMobileServerUpload(t *testing.T) {
 	s := newTestServer(t)
 	base := s.URL()

@@ -45,3 +45,9 @@ type MediaPage struct {
 type SyncStore interface {
 	ListMediaPage(ctx context.Context, q MediaPageQuery) (MediaPage, error)
 }
+
+// ThumbProvider is optionally implemented by Store adapters to generate and
+// cache missing thumbnails on demand when GET /thumbnail/<key> misses disk.
+type ThumbProvider interface {
+	GenerateThumbnail(ctx context.Context, fileHash string) ([]byte, error)
+}

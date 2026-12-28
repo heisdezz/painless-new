@@ -306,17 +306,44 @@ func (s *Server) handleThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := os.Open(target)
-	if err != nil {
+	if err == nil {
+		defer f.Close()
+		info, statErr := f.Stat()
+		if statErr == nil && !info.IsDir() {
+			http.ServeContent(w, r, filepath.Base(target), info.ModTime(), f)
+			return
+		}
+	}
+
+	// Cache miss: generate on demand via the optional ThumbProvider (backed by
+	// desktop catalog.ThumbService) so ungenerated items render on mobile too.
+	store := s.currentStore()
+	tp, ok := store.(ThumbProvider)
+	hash := thumbHashFromKey(key)
+	if !ok || hash == "" {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
+	data, genErr := tp.GenerateThumbnail(r.Context(), hash)
+	if genErr != nil || len(data) == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	http.ServeContent(w, r, filepath.Base(target), info.ModTime(), f)
+	w.Header().Set("Content-Type", http.DetectContentType(data))
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = w.Write(data)
+}
+
+func thumbHashFromKey(key string) string {
+	base := path.Base(strings.TrimSpace(key))
+	if base == "" || base == "." || base == "/" {
+		return ""
+	}
+	if strings.HasSuffix(strings.ToLower(base), ".webp") {
+		base = base[:len(base)-len(".webp")]
+	}
+	return strings.TrimSpace(base)
 }
 
 func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {

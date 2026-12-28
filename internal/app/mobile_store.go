@@ -2,21 +2,23 @@ package app
 
 import (
 	"context"
+	"errors"
 
 	"painless-new/internal/domain"
 	"painless-new/internal/features/mobilesync"
 	"painless-new/internal/storage"
 )
 
-// mobileStore adapts the active storage.DB to the mobilesync.Store and
-// mobilesync.SyncStore contracts (library listing and delta-sync endpoints).
+// mobileStore adapts the active storage.DB (and optional thumbnail generator)
+// to the mobilesync.Store, SyncStore, and ThumbProvider contracts.
 type mobileStore struct {
-	db *storage.DB
+	db      *storage.DB
+	thumbFn func(ctx context.Context, item domain.MediaItem) ([]byte, error)
 }
 
-// newMobileStore wraps the active DB in the mobilesync Store adapter.
-func newMobileStore(db *storage.DB) *mobileStore {
-	return &mobileStore{db: db}
+// newMobileStore wraps the active DB and optional thumbnail loader.
+func newMobileStore(db *storage.DB, thumbFn func(ctx context.Context, item domain.MediaItem) ([]byte, error)) *mobileStore {
+	return &mobileStore{db: db, thumbFn: thumbFn}
 }
 
 // ListAlbums lists the active drive's albums.
@@ -63,4 +65,17 @@ func (m *mobileStore) ListMediaPage(ctx context.Context, q mobilesync.MediaPageQ
 		DeletedIDs: page.DeletedIDs,
 		ServerTime: page.ServerTime,
 	}, nil
+}
+
+// GenerateThumbnail resolves item by fileHash and generates/caches its thumbnail
+// using the desktop catalog's ThumbService.
+func (m *mobileStore) GenerateThumbnail(ctx context.Context, fileHash string) ([]byte, error) {
+	if m == nil || m.db == nil || m.thumbFn == nil {
+		return nil, errors.New("thumbnail generator unavailable")
+	}
+	item, err := storage.NewMediaRepo(m.db).GetByHash(ctx, fileHash)
+	if err != nil {
+		return nil, err
+	}
+	return m.thumbFn(ctx, item)
 }

@@ -15,7 +15,7 @@ Adds the token-authenticated LAN HTTP server that exposes the active drive to a 
 
 ### Logic & Data
 - `internal/features/mobilesync/server.go` — `Server` (listener lifecycle, `Start`/`Stop`/`URL`), constant-time Bearer token auth (`Authorization: Bearer <token>` or `X-Painless-Token`), mux routes for health, albums, media, thumbnail, file (range-capable), and multipart upload; traversal-safe path resolution; uploads saved into the stage directory.
-- `internal/features/mobilesync/store.go` — `Store` (`ListAlbums`, `ListMedia`) and optional `SyncStore` (`ListMediaPage`, `MediaPageQuery`, `MediaPage`) so the server does not depend on storage directly.
+- `internal/features/mobilesync/store.go` — `Store` (`ListAlbums`, `ListMedia`) and optional `SyncStore` (`ListMediaPage`, `MediaPageQuery`, `MediaPage`) and `ThumbProvider` (`GenerateThumbnail`) so the server does not depend on storage or catalog directly.
 - `internal/storage/migrations/v5.sql` — adds `updated_at`, `idx_media_updated_id`, narrowed `media_items_au` FTS5 update trigger, insert/update timestamp triggers, and `deleted_media` tombstone table + delete trigger.
 - `internal/storage/sync_query.go` — `MediaSyncQuery`, `MediaSyncPage`, `EncodeSyncCursor`/`DecodeSyncCursor`, and keyset-paginated `MediaRepo.SyncMediaPage`.
 - `internal/features/mobilesync/token.go` — `EnsureToken` (32-byte hex token, auto-generated when empty).
@@ -30,7 +30,7 @@ Adds the token-authenticated LAN HTTP server that exposes the active drive to a 
 - `internal/features/settings/mobile_view.go` — Mobile Sync settings category (LAN Server switch, LAN port `TextBox`, Copy LAN URL, Show pairing QR, Regenerate token via `HoldToConfirm`) and the pairing-QR `Dialog` with `components.Image`.
 
 ### Tests
-- `internal/features/mobilesync/server_test.go` — auth (401 without/wrong token), health, album/media listing (legacy + paginated/delta + `400` validation), HTTP 206 range on `/file/...`, thumbnail serving, upload into the stage dir, and port-conflict failure.
+- `internal/features/mobilesync/server_test.go` — auth (401 without/wrong token), health, album/media listing (legacy + paginated/delta + `400` validation), HTTP 206 range on `/file/...`, thumbnail serving (disk hit + on-demand `ThumbProvider` generation + 404 fallback), upload into the stage dir, and port-conflict failure.
 - `internal/storage/sync_query_test.go` — keyset pagination, `album_id` filter, `since` delta updates via `updated_at` trigger, `deleted_ids` tombstones, and invalid cursor handling.
 - `internal/features/mobilesync/qr_test.go` — `PairingURL`, QR PNG signature, `EnsureToken` stability.
 
@@ -38,7 +38,7 @@ Adds the token-authenticated LAN HTTP server that exposes the active drive to a 
 
 - **Auth:** every request must carry `Authorization: Bearer <token>` (or `X-Painless-Token`); comparison is constant-time. Missing/wrong token returns `401` with `WWW-Authenticate: Bearer realm="painless"`.
 - **Library sync:** `GET /api/albums` returns the JSON album array. `GET /api/media` with no query params returns the legacy JSON array; when any of `limit` (`1..500`, default `200`), `cursor` (`<updated_at>,<id>`), `since` (RFC3339/RFC3339Nano), or `album_id` is passed, it returns `{ items, next_cursor, has_more, total, limit, deleted_ids, server_time }` ordered by `(updated_at ASC, id ASC)` for incremental mobile SQLite/Room caching. Invalid query parameters return `400 Bad Request`.
-- **Thumbnails:** `GET /thumbnail/<key>` serves files under `<drive-root>/.media_thumbnails/` (path-validated).
+- **Thumbnails:** `GET /thumbnail/<key>` checks `<drive-root>/.media_thumbnails/` first (path-validated, served via `http.ServeContent`). On a disk cache miss, it strips `.webp` from the basename to extract `file_hash` and invokes the optional `ThumbProvider` (wired to desktop `catalog.ThumbService.Get`), which shares the LRU cache, single-flight dedupe, concurrency limit, ffmpeg WebP encoder, pure-Go JPEG fallback, and disk cache writes — returning `200 OK` with detected `Content-Type` and `Cache-Control: private, max-age=86400`. Unsupported items or generation errors return `404 Not Found` so the mobile client can display a placeholder.
 - **Media files:** `GET /file/<relpath>` serves files under the drive root; `Range` requests are answered with `206 Partial Content` + `Content-Range` via `http.ServeContent`.
 - **Uploads:** `POST /upload` (multipart field `file`) stores the file in `<drive-root>/.painless/mobile_stage/` (temp file + rename, filename sanitized).
 - **Lifecycle:** the server is started from the Settings → Mobile Sync toggle; it auto-stops when the active drive switches or disconnects. `mobile_sync.enabled` is intentionally session-volatile and never persisted; port and token persist in `<drive>/.painless/settings.json` (`mobile_sync.port`, `mobile_sync.token`), and the token is persisted when the server is first enabled.

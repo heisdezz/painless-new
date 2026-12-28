@@ -244,6 +244,18 @@ func (c *Controller) Throttler() *Throttler {
 	return ts.Throttler()
 }
 
+// GetThumbnail returns encoded thumbnail bytes for item using the active
+// ThumbService (checking memory cache, disk cache, and generating on demand).
+func (c *Controller) GetThumbnail(ctx context.Context, item domain.MediaItem) ([]byte, error) {
+	c.mu.RLock()
+	ts := c.thumbs
+	c.mu.RUnlock()
+	if ts == nil {
+		return nil, ErrNoHash
+	}
+	return ts.Get(ctx, item)
+}
+
 // Snapshot returns an immutable copy of controller state for UI rendering and tests.
 func (c *Controller) Snapshot() Snapshot {
 	c.mu.RLock()

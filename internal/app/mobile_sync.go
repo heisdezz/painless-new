@@ -32,7 +32,7 @@ func (a *App) attachMobileSync(opened domain.DriveInfo) {
 	a.mobile.SetPort(cfg.MobileSync.Port)
 	a.mobile.SetToken(mobilesync.EnsureToken(cfg.MobileSync.Token))
 	if db := a.session.DB(); db != nil {
-		a.mobile.SetStore(newMobileStore(db))
+		a.mobile.SetStore(newMobileStore(db, a.catalog.GetThumbnail))
 	}
 }
 
