@@ -94,6 +94,7 @@ func (a *App) initSettings() {
 		OnRegenerateToken:       a.RegenerateMobileToken,
 		OnCopyLanURL:            a.CopyMobileLanURL,
 		PairingQRFn:             a.mobilePairingQR,
+		PairingTokenFn:          a.mobile.Token,
 		OnStateChanged: func() {
 			a.store.Bus().Publish(Event{Kind: EventSettingsChanged})
 		},

@@ -107,10 +107,11 @@ func (a *App) CopyMobileLanURL() {
 	}
 }
 
-// mobilePairingQR renders the pairing QR for the configured port.
+// mobilePairingQR renders the pairing QR for the configured port. The
+// encoded URL carries the LAN address plus the pairing token.
 func (a *App) mobilePairingQR() ([]byte, error) {
 	port := a.mobilePort()
-	return mobilesync.GeneratePairingQR(mobilesync.PairingURL(port))
+	return mobilesync.GeneratePairingQR(mobilesync.PairingURL(port, a.mobile.Token()))
 }
 
 // mobilePort returns the configured LAN port from the active drive config.

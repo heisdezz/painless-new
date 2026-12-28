@@ -40,6 +40,7 @@ type Options struct {
 	OnRegenerateToken       func()
 	OnCopyLanURL            func()
 	PairingQRFn             func() ([]byte, error)
+	PairingTokenFn          func() string
 	OnStateChanged          func()
 	ExportLogPicker         func(title, defaultName string) (string, error)
 }

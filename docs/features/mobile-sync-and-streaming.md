@@ -9,7 +9,7 @@
 
 ## Overview
 
-Adds the token-authenticated LAN HTTP server that exposes the active drive to a mobile companion: `GET /api/albums`, `GET /api/media` (library sync), `GET /thumbnail/{key}` (thumbnail cache), `GET /file/{path}` (media file serving with HTTP 206 byte-range support via `http.ServeContent`), and `POST /upload` (uploads stored in the drive's staging directory). The Settings → **Mobile Sync** category adds a session-volatile on/off toggle, LAN port configuration, copy-LAN-URL, pairing-QR display, and token regeneration (`HoldToConfirm`). The server listens on `127.0.0.1:<port>` (default `51790`), is off by default, auto-stops on drive switch/disconnect, and uses a Bearer token auto-generated on first enable.
+Adds the token-authenticated LAN HTTP server that exposes the active drive to a mobile companion: `GET /api/albums`, `GET /api/media` (library sync), `GET /thumbnail/{key}` (thumbnail cache), `GET /file/{path}` (media file serving with HTTP 206 byte-range support via `http.ServeContent`), and `POST /upload` (uploads stored in the drive's staging directory). The Settings → **Mobile Sync** category adds a session-volatile on/off toggle, LAN port configuration, copy-LAN-URL, pairing-QR display (QR + visible/copyable token), and token regeneration (`HoldToConfirm`). The server listens on all interfaces (`:<port>`, default `51790`) and reports its primary private LAN address for pairing (`LANAddress`, loopback fallback — BUG-003); it is off by default, auto-stops on drive switch/disconnect, and uses a Bearer token auto-generated on first enable. The pairing QR encodes the LAN URL plus `?token=…`, and the QR dialog also shows the token with a Copy button.
 
 ## Key files
 
@@ -17,7 +17,7 @@ Adds the token-authenticated LAN HTTP server that exposes the active drive to a 
 - `internal/features/mobilesync/server.go` — `Server` (listener lifecycle, `Start`/`Stop`/`URL`), constant-time Bearer token auth (`Authorization: Bearer <token>` or `X-Painless-Token`), mux routes for health, albums, media, thumbnail, file (range-capable), and multipart upload; traversal-safe path resolution; uploads saved into the stage directory.
 - `internal/features/mobilesync/store.go` — `Store` interface (`ListAlbums`, `ListMedia`) so the server does not depend on storage directly.
 - `internal/features/mobilesync/token.go` — `EnsureToken` (32-byte hex token, auto-generated when empty).
-- `internal/features/mobilesync/qr.go` — `PairingURL(port)` and `GeneratePairingQR` (PNG via `github.com/skip2/go-qrcode`).
+- `internal/features/mobilesync/qr.go` — `PairingURL(port, token)` (LAN address via `LANAddress`, token query param) and `GeneratePairingQR` (PNG via `github.com/skip2/go-qrcode`).
 - `internal/app/mobile_store.go` — `mobileStore` adapter over the active `storage.DB` (`AlbumRepo.List`, `MediaRepo.CatalogList`).
 
 ### State & Controller
@@ -46,11 +46,11 @@ Adds the token-authenticated LAN HTTP server that exposes the active drive to a 
 - `gofmt -l .` — clean
 - `go tool mygo vet .` — passed
 - `CGO_ENABLED=0 go test -timeout 60s ./...` — all packages passed
-- Manual: connect a drive, Settings → Mobile Sync → toggle **Mobile LAN sync** → open `http://127.0.0.1:51790/api/health` with the token → request a media file with a `Range` header (expect `206`) → upload a file via the mobile companion.
+- Manual: connect a drive, Settings → Mobile Sync → toggle **Mobile LAN sync** → open `http://<lan-ip>:51790/api/health` with the token → request a media file with a `Range` header (expect `206`) → upload a file via the mobile companion.
 
 ## Related bugs
 
-- None yet.
+- [BUG-003](../bugs/BUG-003-lan-pairing-address-and-token.md) — LAN pairing showed 127.0.0.1 (unreachable) and QR carried no pairing token (Fixed)
 
 ## Limitations & follow-ups
 

@@ -30,7 +30,7 @@ func (c *Controller) mobileCategory(snap Snapshot) components.SettingsCategory {
 					{
 						ID:          "mobile-sync",
 						Title:       "Mobile LAN sync",
-						Description: "Start the token-auth HTTP server on 127.0.0.1:<port>; off by default.",
+						Description: "Start the token-auth HTTP server on your LAN (all interfaces, <port>); off by default.",
 						Keywords:    []string{"mobile", "lan", "sync", "server", "token", "http"},
 						Build: func(ctx *ui.Context) {
 							c.mu.Lock()
@@ -73,7 +73,7 @@ func (c *Controller) mobileCategory(snap Snapshot) components.SettingsCategory {
 					{
 						ID:          "copy-url",
 						Title:       "Copy LAN URL",
-						Description: "Copy the mobile sync base URL (http://127.0.0.1:<port>).",
+						Description: "Copy the mobile sync base URL (http://<lan-ip>:<port>).",
 						Keywords:    []string{"url", "lan", "copy", "address"},
 						Build: func(ctx *ui.Context) {
 							components.Button(ctx, "Copy LAN URL", components.ButtonSecondary).OnClick(c.CopyLanURL)
@@ -82,7 +82,7 @@ func (c *Controller) mobileCategory(snap Snapshot) components.SettingsCategory {
 					{
 						ID:          "pairing-qr",
 						Title:       "Show pairing QR",
-						Description: "Display the pairing QR for the LAN URL.",
+						Description: "Display the pairing QR (LAN URL + token) and the pairing token.",
 						Keywords:    []string{"qr", "pairing", "scan", "mobile"},
 						Build: func(ctx *ui.Context) {
 							components.Button(ctx, "Show pairing QR", components.ButtonSecondary).OnClick(c.ShowPairingQR)
@@ -126,7 +126,7 @@ func (c *Controller) mobileCategory(snap Snapshot) components.SettingsCategory {
 func (c *Controller) buildPairingQRDialog(ctx *ui.Context) {
 	t := ctx.Theme()
 	components.Dialog(ctx, &c.qrOpen, components.DialogOptions{Label: "Pairing QR"}, func(panel ui.Element) {
-		panel.Width(220).Padding(16).Gap(10)
+		panel.Width(340).Padding(16).Gap(10)
 		components.Text(ctx, "Scan with your phone's camera").FontSize(12).TextColor(t.TextMuted)
 		c.mu.RLock()
 		qr := c.qrBitmap
@@ -134,9 +134,41 @@ func (c *Controller) buildPairingQRDialog(ctx *ui.Context) {
 		if qr != nil {
 			components.Image(ctx, qr)
 		}
+		token := ""
+		if c.opts.PairingTokenFn != nil {
+			token = c.opts.PairingTokenFn()
+		}
+		if token != "" {
+			components.Text(ctx, "Pairing token").FontSize(12).FontWeight(600).TextColor(t.Text)
+			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				components.Text(ctx, chunkToken(token)).FontSize(11).TextColor(t.TextMuted).Grow(1).Shrink(1).MinWidth(0)
+				copyBtn := components.Button(ctx, "Copy token", components.ButtonGhost)
+				copyBtn.OnClick(func() {
+					ctx.WriteClipboard(token)
+					c.notify("Pairing token copied", components.ToastSuccess)
+				})
+			})
+		}
 		ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Spacer(ctx)
 			components.Button(ctx, "Close", components.ButtonOutline).OnClick(c.ClosePairingQR)
 		})
 	})
+}
+
+// chunkToken inserts a space every 16 characters so a long hex token
+// wraps inside the dialog instead of overflowing it. Display only —
+// copying always uses the raw token.
+func chunkToken(token string) string {
+	if len(token) <= 16 {
+		return token
+	}
+	out := make([]byte, 0, len(token)+len(token)/16)
+	for i, r := range token {
+		if i > 0 && i%16 == 0 {
+			out = append(out, ' ')
+		}
+		out = append(out, string(r)...)
+	}
+	return string(out)
 }

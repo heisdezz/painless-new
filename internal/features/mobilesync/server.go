@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -92,14 +94,17 @@ func (s *Server) SetStageDir(dir string) {
 	s.stageDir = dir
 }
 
-// Start listens on 127.0.0.1:Port (port 0 picks a free port) and serves until Stop.
+// Start listens on all interfaces at Port (port 0 picks a free port) and
+// serves until Stop. Binding the wildcard (not loopback) is what makes
+// the server reachable from a phone on the same LAN; URL reports the
+// primary LAN address for pairing.
 func (s *Server) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ln != nil {
 		return nil
 	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port))
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", s.port))
 	if err != nil {
 		return fmt.Errorf("listen mobile sync server: %w", err)
 	}
@@ -128,14 +133,55 @@ func (s *Server) Stop() {
 	}
 }
 
-// URL returns the reachable base URL (http://127.0.0.1:PORT).
+// URL returns the reachable base URL using the host's primary private
+// LAN address (http://<lan-ip>:PORT), falling back to loopback when no
+// LAN address exists. Empty while the server is stopped.
 func (s *Server) URL() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ln == nil {
 		return ""
 	}
-	return "http://" + s.ln.Addr().String()
+	port := s.port
+	if addr, ok := s.ln.Addr().(*net.TCPAddr); ok && addr.Port != 0 {
+		port = addr.Port
+	}
+	if hostport, err := LANAddress(port); err == nil {
+		return "http://" + hostport
+	}
+	return "http://127.0.0.1:" + strconv.Itoa(port)
+}
+
+// LANAddress returns the first private non-loopback IPv4 address of this
+// host joined with port, for QR pairing and on-screen instructions. It
+// falls back to any non-loopback IPv4, and errors when none exists (the
+// caller then uses loopback).
+func LANAddress(port int) (string, error) {
+	if port <= 0 {
+		port = DefaultPort
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return "", fmt.Errorf("enumerate interfaces: %w", err)
+	}
+	fallback := ""
+	for _, addr := range addrs {
+		ipnet, ok := addr.(*net.IPNet)
+		if !ok || ipnet.IP.To4() == nil || ipnet.IP.IsLoopback() {
+			continue
+		}
+		candidate := net.JoinHostPort(ipnet.IP.String(), strconv.Itoa(port))
+		if ipnet.IP.IsPrivate() {
+			return candidate, nil
+		}
+		if fallback == "" {
+			fallback = candidate
+		}
+	}
+	if fallback != "" {
+		return fallback, nil
+	}
+	return "", errors.New("no non-loopback IPv4 address found")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

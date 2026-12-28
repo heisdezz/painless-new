@@ -13,6 +13,8 @@ Sequential bug tracker (`BUG-001`, `BUG-002`, ...) for Painless (`painless-new`)
 
 | [BUG-002](BUG-002-album-batch-move-only-moved-right-clicked.md) | Multi-select move in album detail only moved the right-clicked item | Medium | Fixed | [Albums](../features/albums-and-tags.md) | [Browse & Organize](../flows/browse-and-organize.md) | 2026-12-28 | 2026-12-28 |
 
+| [BUG-003](BUG-003-lan-pairing-address-and-token.md) | LAN pairing showed 127.0.0.1 (unreachable) and QR carried no pairing token | High | Fixed | [Mobile Sync](../features/mobile-sync-and-streaming.md) | [Backup, Sync & Exit](../flows/backup-sync-and-exit.md) | 2026-12-28 | 2026-12-28 |
+
 ## Status & Severity Legend
 
 - **Status:** `Open` · `In Progress` · `Fixed` · `Won't Fix`
