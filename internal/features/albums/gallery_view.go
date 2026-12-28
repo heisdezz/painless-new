@@ -7,8 +7,10 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
-	"painless-new/internal/lib/format"
+	"painless-new/internal/domain"
+	"painless-new/internal/ui/components/albumcard"
 	"painless-new/internal/ui/components/emptystate"
+	"painless-new/internal/ui/components/mediacard"
 )
 
 func (c *Controller) buildGalleryView(ctx *ui.Context, snap Snapshot) {
@@ -134,80 +136,62 @@ func (c *Controller) buildGalleryView(ctx *ui.Context, snap Snapshot) {
 		return
 	}
 
-	ctx.Key("albums-gallery-scroll")
-	components.ScrollView(ctx, components.ScrollViewOptions{}).
-		FillWidth().
-		Grow(1).
-		Shrink(1).
-		MinHeight(0).
-		Children(func() {
-			ui.Column(ctx).FillWidth().Gap(10).Padding(0, 0, 12, 0).Children(func() {
-				for _, summary := range filtered {
-					summary := summary
-					c.buildAlbumCard(ctx, summary)
-				}
-			})
-		})
+	filteredIDs := make([]int64, len(filtered))
+	for i, summary := range filtered {
+		filteredIDs[i] = summary.Album.ID
+	}
+	c.mu.Lock()
+	c.galleryIDs = filteredIDs
+	c.mu.Unlock()
+	c.syncGridSelection(&c.gallerySelection, &c.galleryCursor, filteredIDs)
+
+	ctx.Key("albums-gallery-grid")
+	components.GridView(ctx, &c.galleryGrid, len(filtered), albumcard.CardWidth, galleryCellHeight, func(i int) {
+		if i < 0 || i >= len(filtered) {
+			return
+		}
+		c.buildAlbumCard(ctx, filtered[i])
+	}).Fill()
 }
 
+// galleryCellHeight = album card + Open button row below it.
+const galleryCellHeight = albumcard.CardHeight + 36
+
 func (c *Controller) buildAlbumCard(ctx *ui.Context, summary Summary) {
-	t := ctx.Theme()
-
 	ctx.Key(fmt.Sprintf("album-card-%d", summary.Album.ID))
-	ui.Row(ctx).
-		FillWidth().
-		AlignItems(ui.Center).
-		Gap(14).
-		Padding(14, 16).
-		Radius(12).
-		Background(t.Surface).
-		Border(1, t.Border).
-		Children(func() {
-			ui.Box(ctx).
-				Size(42, 42).
-				Center().
-				Radius(10).
-				Background(t.Background).
-				Border(1, t.Border).
-				Shrink(0).
-				Children(func() {
-					components.Icon(ctx, lucide.Folder).Size(20, 20).TextColor(t.Accent)
-				})
 
-			ui.Column(ctx).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-					components.Text(ctx, summary.Album.Name).
-						FontSize(15).
-						Bold().
-						TextColor(t.Text).
-						SingleLine().
-						Ellipsis("…")
-					components.Badge(ctx, formatItemCount(summary.ItemCount), components.BadgeOptions{
-						Tone: components.BadgeNeutral,
-					})
-					components.Badge(ctx, format.Bytes(safeBytes(summary.TotalBytes)), components.BadgeOptions{
-						Tone: components.BadgeNeutral,
-					})
-				})
+	var cover domain.MediaItem
+	var thumb ui.ImageSource
+	state := mediacard.ThumbNone
+	if summary.CoverID > 0 {
+		cover = domain.MediaItem{
+			ID:                  summary.CoverID,
+			FileHash:            summary.CoverHash,
+			CurrentRelativePath: summary.CoverRelPath,
+			MIMEType:            summary.CoverMIME,
+		}
+		thumb, state = c.thumbFor(cover)
+	}
 
-				components.Text(ctx, summary.Album.RelativePath).
-					FontSize(12).
-					TextColor(t.TextMuted).
-					SingleLine().
-					Ellipsis("…")
-
-				if desc := strings.TrimSpace(summary.Album.Description); desc != "" {
-					components.Text(ctx, desc).
-						FontSize(12).
-						TextColor(t.TextMuted)
-				}
-			})
-
-			openBtn := components.Button(ctx, "Open", components.ButtonOutline).Shrink(0)
-			openBtn.OnClick(func() {
-				c.OpenAlbum(summary.Album.ID)
+	ui.Column(ctx).Fill().Gap(6).Children(func() {
+		ui.Box(ctx).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+			albumcard.AlbumCard(ctx, albumcard.Options{
+				Name:         summary.Album.Name,
+				RelativePath: summary.Album.RelativePath,
+				Description:  strings.TrimSpace(summary.Album.Description),
+				ItemCount:    summary.ItemCount,
+				TotalBytes:   summary.TotalBytes,
+				Cover:        thumb,
+				CoverState:   state,
+				CoverKind:    cover.Kind(),
+				Selected:     c.gallerySelection.Has(summary.Album.ID),
 			})
 		})
+		openBtn := components.Button(ctx, "Open", components.ButtonOutline).FillWidth()
+		openBtn.OnClick(func() {
+			c.OpenAlbum(summary.Album.ID)
+		})
+	})
 }
 
 func filterSummaries(summaries []Summary, query string) []Summary {

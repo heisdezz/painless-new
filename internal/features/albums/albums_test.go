@@ -1,8 +1,11 @@
 package albums
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +19,7 @@ import (
 	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/lib/format"
 	"painless-new/internal/storage"
+	"painless-new/internal/ui/components/mediacard"
 	"painless-new/internal/ui/theme"
 )
 
@@ -1020,5 +1024,70 @@ func TestUIDetailViewWritableAndReadOnly(t *testing.T) {
 	stillThere, err := env.mediaRepo.GetByID(ctx, media.ID)
 	if err != nil || stillThere.AlbumID == nil || *stillThere.AlbumID != alpha.ID {
 		t.Fatalf("read-only Remove unexpectedly mutated media row: %+v err=%v", stillThere, err)
+	}
+}
+
+func TestUIGridCardsRequestThumbs(t *testing.T) {
+	env := newTestEnv(t, false)
+	alpha := env.seedAlbumAndFile(t, "Alpha", "albums/Alpha", "alpha desc")
+	media := env.seedMedia(t, "hash-grid-1", "albums/Alpha/photo.jpg", "image/jpeg", 2048, &alpha.ID)
+
+	imgBytes := func() []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, nil); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	src, err := ui.DecodeImage(imgBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requested []int64
+	env.ctrl.SetThumbProvider(func(item domain.MediaItem) (ui.ImageSource, mediacard.ThumbState) {
+		requested = append(requested, item.ID)
+		return src, mediacard.ThumbReady
+	})
+	env.attach(t)
+	waitFor(t, "gallery loaded", func() bool {
+		return !env.ctrl.Snapshot().Loading && len(env.ctrl.Snapshot().Summaries) == 1
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		env.ctrl.View(c, 0)
+	}, 1024, 760)
+	tt.Frame()
+	if !tt.HasText("Alpha") {
+		t.Fatalf("gallery grid missing album, texts: %q", tt.Texts())
+	}
+	foundCover := false
+	for _, id := range requested {
+		if id == media.ID {
+			foundCover = true
+		}
+	}
+	if !foundCover {
+		t.Fatalf("gallery cover thumb never requested for media %d (requested %v)", media.ID, requested)
+	}
+
+	requested = nil
+	env.ctrl.OpenAlbum(alpha.ID)
+	waitFor(t, "detail loaded", func() bool {
+		return env.ctrl.Snapshot().SelectedAlbum != nil && len(env.ctrl.Snapshot().Media) == 1
+	})
+	tt.Frame()
+	if !tt.HasText("photo.jpg") {
+		t.Fatalf("detail grid missing member, texts: %q", tt.Texts())
+	}
+	foundMember := false
+	for _, id := range requested {
+		if id == media.ID {
+			foundMember = true
+		}
+	}
+	if !foundMember {
+		t.Fatalf("detail member thumb never requested for media %d (requested %v)", media.ID, requested)
 	}
 }

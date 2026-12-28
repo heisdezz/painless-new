@@ -12,12 +12,15 @@ import (
 )
 
 // AlbumSummary pairs an album row with aggregate member counts, byte totals,
-// and the newest member's current relative path for cover display.
+// and the newest member's identity for cover thumbnail display.
 type AlbumSummary struct {
 	Album        domain.Album
 	ItemCount    int64
 	TotalBytes   int64
 	CoverRelPath string
+	CoverID      int64
+	CoverHash    string
+	CoverMIME    string
 }
 
 // ListSummaries returns all albums ordered case-insensitively by name along
@@ -31,13 +34,10 @@ func (r *AlbumRepo) ListSummaries(ctx context.Context) ([]AlbumSummary, error) {
 			a.id, a.name, a.relative_path, COALESCE(a.description, ''), a.created_at,
 			COUNT(m.id),
 			COALESCE(SUM(m.file_size), 0),
-			COALESCE((
-				SELECT m2.current_relative_path
-				FROM media_items m2
-				WHERE m2.album_id = a.id
-				ORDER BY m2.created_at DESC, m2.id DESC
-				LIMIT 1
-			), '')
+			COALESCE((SELECT m2.current_relative_path FROM media_items m2 WHERE m2.album_id = a.id ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1), ''),
+			COALESCE((SELECT m2.id FROM media_items m2 WHERE m2.album_id = a.id ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1), 0),
+			COALESCE((SELECT m2.file_hash FROM media_items m2 WHERE m2.album_id = a.id ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1), ''),
+			COALESCE((SELECT m2.mime_type FROM media_items m2 WHERE m2.album_id = a.id ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1), '')
 		FROM albums a
 		LEFT JOIN media_items m ON m.album_id = a.id
 		GROUP BY a.id, a.name, a.relative_path, a.description, a.created_at
@@ -60,6 +60,9 @@ func (r *AlbumRepo) ListSummaries(ctx context.Context) ([]AlbumSummary, error) {
 			&summary.ItemCount,
 			&summary.TotalBytes,
 			&summary.CoverRelPath,
+			&summary.CoverID,
+			&summary.CoverHash,
+			&summary.CoverMIME,
 		); err != nil {
 			return nil, fmt.Errorf("scan album summary: %w", err)
 		}

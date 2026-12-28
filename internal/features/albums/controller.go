@@ -10,10 +10,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
 	"painless-new/internal/domain"
 	"painless-new/internal/lib/driveconfig"
 	"painless-new/internal/storage"
+	"painless-new/internal/ui/components/mediacard"
 )
 
 const (
@@ -45,6 +47,20 @@ type Controller struct {
 	tags            map[int64][]domain.Tag
 	loading         bool
 	loadErr         string
+
+	// ThumbProvider resolves member/cover thumbnails (shared catalog
+	// ThumbService injected by internal/app; nil renders placeholders).
+	thumbProvider func(item domain.MediaItem) (ui.ImageSource, mediacard.ThumbState)
+
+	// Retained grid state for gallery/detail GridViews (UI thread owns;
+	// never copy after first use).
+	galleryGrid      components.GridState
+	galleryCursor    int
+	gallerySelection ui.Selection[any]
+	galleryIDs       []int64 // filtered album IDs from the last gallery build
+	detailGrid       components.GridState
+	detailCursor     int
+	detailSelection  ui.Selection[any]
 
 	// Retained UI state (owned by UI thread; view builders bind directly).
 	search          string
@@ -83,11 +99,130 @@ type Snapshot struct {
 
 // NewController constructs an idle album controller with default configuration.
 func NewController() *Controller {
-	return &Controller{
-		cfg:         driveconfig.Defaults(),
-		tags:        make(map[int64][]domain.Tag),
-		memberTags:  make(map[int64][]string),
-		moveTargets: make(map[int64]int64),
+	c := &Controller{
+		cfg:           driveconfig.Defaults(),
+		tags:          make(map[int64][]domain.Tag),
+		memberTags:    make(map[int64][]string),
+		moveTargets:   make(map[int64]int64),
+		galleryCursor: -1,
+		detailCursor:  -1,
+	}
+	c.galleryGrid.Selected = &c.galleryCursor
+	c.galleryGrid.Selection = &c.gallerySelection
+	c.galleryGrid.Key = func(i int) any {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		if i >= 0 && i < len(c.galleryIDs) {
+			return c.galleryIDs[i]
+		}
+		return i
+	}
+	c.galleryGrid.Label = func(i int) string {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		if i >= 0 && i < len(c.galleryIDs) {
+			for _, s := range c.summaries {
+				if s.Album.ID == c.galleryIDs[i] {
+					return s.Album.Name
+				}
+			}
+		}
+		return ""
+	}
+	c.galleryGrid.OnSubmit = func(i int) {
+		c.openGalleryAt(i)
+	}
+	c.detailGrid.Selected = &c.detailCursor
+	c.detailGrid.Selection = &c.detailSelection
+	c.detailGrid.Key = func(i int) any {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		if i >= 0 && i < len(c.media) {
+			return c.media[i].ID
+		}
+		return i
+	}
+	c.detailGrid.Label = func(i int) string {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		if i >= 0 && i < len(c.media) {
+			return c.media[i].Name()
+		}
+		return ""
+	}
+	c.detailGrid.OnSubmit = func(i int) {
+		c.openDetailAt(i)
+	}
+	return c
+}
+
+// SetThumbProvider injects the shared thumbnail resolver (catalog
+// ThumbService via internal/app). Safe to call once at wiring time.
+func (c *Controller) SetThumbProvider(fn func(item domain.MediaItem) (ui.ImageSource, mediacard.ThumbState)) {
+	c.mu.Lock()
+	c.thumbProvider = fn
+	c.mu.Unlock()
+}
+
+// thumbFor resolves a thumbnail without ever blocking the UI thread: the
+// provider starts off-thread work and returns the current state.
+func (c *Controller) thumbFor(item domain.MediaItem) (ui.ImageSource, mediacard.ThumbState) {
+	c.mu.RLock()
+	fn := c.thumbProvider
+	cfg := c.cfg
+	c.mu.RUnlock()
+	if fn == nil || !cfg.LoadThumbs {
+		return nil, mediacard.ThumbNone
+	}
+	return fn(item)
+}
+
+func (c *Controller) openGalleryAt(i int) {
+	c.mu.RLock()
+	if i < 0 || i >= len(c.galleryIDs) {
+		c.mu.RUnlock()
+		return
+	}
+	id := c.galleryIDs[i]
+	c.mu.RUnlock()
+	c.OpenAlbum(id)
+}
+
+func (c *Controller) openDetailAt(i int) {
+	c.mu.RLock()
+	if i < 0 || i >= len(c.media) || c.OnOpenItem == nil {
+		c.mu.RUnlock()
+		return
+	}
+	item := c.media[i]
+	items := slices.Clone(c.media)
+	cb := c.OnOpenItem
+	c.mu.RUnlock()
+	cb(item, items)
+}
+
+// syncGridSelection prunes grid selection/cursor to IDs still present
+// (UI thread; called from View builders before rendering grids).
+func (c *Controller) syncGridSelection(sel *ui.Selection[any], cursor *int, present []int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	set := make(map[int64]struct{}, len(present))
+	for _, id := range present {
+		set[id] = struct{}{}
+	}
+	var stale []any
+	for key := range sel.All() {
+		if id, ok := key.(int64); !ok || func() bool { _, ok := set[id]; return !ok }() {
+			stale = append(stale, key)
+		}
+	}
+	for _, key := range stale {
+		sel.Remove(key)
+	}
+	if len(present) == 0 {
+		*cursor = -1
+	} else if *cursor >= len(present) {
+		*cursor = len(present) - 1
 	}
 }
 
@@ -119,6 +254,11 @@ func (c *Controller) Attach(drive *domain.DriveInfo, albumStore AlbumStore, medi
 	c.search = ""
 	c.memberTags = make(map[int64][]string)
 	c.moveTargets = make(map[int64]int64)
+	c.galleryIDs = nil
+	c.gallerySelection.Clear()
+	c.galleryCursor = -1
+	c.detailSelection.Clear()
+	c.detailCursor = -1
 	c.closeDialogsLocked()
 
 	c.ctx, c.cancel = context.WithCancel(context.Background())
@@ -367,6 +507,8 @@ func (c *Controller) OpenAlbum(id int64) {
 	c.tags = make(map[int64][]domain.Tag)
 	c.memberTags = make(map[int64][]string)
 	c.moveTargets = make(map[int64]int64)
+	c.detailSelection.Clear()
+	c.detailCursor = -1
 	c.closeDialogsLocked()
 	hasStore := c.albumStore != nil
 	c.mu.Unlock()

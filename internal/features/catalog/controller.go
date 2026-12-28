@@ -536,6 +536,15 @@ func (c *Controller) checkFilterChange() {
 	c.Reload()
 }
 
+// ThumbFor returns the thumbnail image/state for item, starting an
+// off-thread load on first request. Exported so other features (Albums
+// grid cards) share this controller's ThumbService instead of running a
+// second thumbnail pipeline against the same drive.
+func (c *Controller) ThumbFor(item domain.MediaItem) (ui.ImageSource, mediacard.ThumbState) {
+	c.requestThumb(item)
+	return c.thumbFor(item)
+}
+
 func (c *Controller) thumbFor(item domain.MediaItem) (ui.ImageSource, mediacard.ThumbState) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

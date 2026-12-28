@@ -2,7 +2,7 @@
 
 Index of reusable custom UI components built for Painless under `internal/ui/components/`. **Always check this index and Onevra's built-in catalog before creating a new UI component.**
 
-- **Last updated:** 2026-12-27
+- **Last updated:** 2026-12-28
 - **Tracker:** [Implementation Status](../implementation/status.md) · [Architecture](../architecture.md)
 
 ## Reuse-First Policy (Onevra Before Custom)
@@ -41,8 +41,9 @@ Reusable custom widgets are registered here as their vertical slices ship:
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `EmptyState` | `internal/ui/components/emptystate` | Live | Consistent empty/disconnected placeholder with Lucide icon, title, subtitle, and optional action | `Icon`, `Title`, `Description`, `ActionLabel`, `OnAction` | [App Shell & Drives](../features/app-shell-and-drives.md) | — |
 | `StorageGauge` | `internal/ui/components/storagegauge` | Live | Drive capacity bar with semantic color thresholds (neutral <85%, amber ≥85%, red ≥95%) | `UsedBytes`, `TotalBytes`, `UsedPercent`, `Compact`, `Label` | [App Shell & Drives](../features/app-shell-and-drives.md) | — |
-| `MediaCard` | `internal/ui/components/mediacard` | Live | Presentational thumbnail tile with selection outline, favorite badge, video duration pill, and skeleton/icon states | `Item`, `Thumb`, `State`, `Selected` | [Catalog](../features/thumbnails-and-media-catalog.md) *(future: Dashboard, Albums)* | [mediacard.md](mediacard.md) |
+| `MediaCard` | `internal/ui/components/mediacard` | Live | Presentational thumbnail tile with selection outline, favorite badge, video duration pill, and skeleton/icon states | `Item`, `Thumb`, `State`, `Selected` | [Catalog](../features/thumbnails-and-media-catalog.md), [Albums](../features/albums-and-tags.md) (detail members) | [mediacard.md](mediacard.md) |
 | `PaginationBar` | `internal/ui/components/paginationbar` | Live | Pure pagination math helpers and hairline-topped footer bar with item range, optional page-size `Select`, and First/Prev/Next/Last buttons | `Page`, `PageSize`, `PageSizeChoice`, `PageSizeChoices`, `Total`, `Disabled`, `OnPage` | [Catalog](../features/thumbnails-and-media-catalog.md) *(future: Albums)* | [paginationbar.md](paginationbar.md) |
+| `AlbumCard` | `internal/ui/components/albumcard` | Live | Presentational album grid tile with cover thumbnail (newest member), folder placeholder/skeleton states, count/size badges, path and description | `Name`, `RelativePath`, `Description`, `ItemCount`, `TotalBytes`, `Cover`, `CoverState`, `Selected` | [Albums](../features/albums-and-tags.md) | [albumcard.md](albumcard.md) |
 | `InspectorRail` | `internal/ui/components/inspectorrail` | Live | Hairline-divided key/value metadata rail (File Attributes, Dimensions & Format, EXIF Camera, GPS, Tags) with SignalBlue format badge and SHA-256/GPS copy actions | `Item`, `Meta`, `Tags *[]string`, `ReadOnly`, `OnTagsChanged`, `OnCopyHash`, `OnCopyGPS` | [Viewer](../features/media-viewer-and-inspector.md) | [inspectorrail.md](inspectorrail.md) |
 
 ## Documentation Rules for Custom Components

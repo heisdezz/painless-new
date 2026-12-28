@@ -5,13 +5,13 @@
 - **Scope:** Vertical Slice (Logic + Onevra UI)
 - **Tracker:** [Implementation Status](../implementation/status.md)
 - **Flows:** [Browse & Organize](../flows/browse-and-organize.md)
-- **Components:** [Custom UI Components](../components/README.md) (no new custom widget under `internal/ui/components/`; reuses [`EmptyState`](../components/README.md) and Onevra `Dialog`, `TagInput`, `Select`, `HoldToConfirm`, `TextBox`, `Badge`, `Button`, `IconButton`, `ScrollView`, `ProgressRing`, `lucide.Trash`)
+- **Components:** [Custom UI Components](../components/README.md) (reuses [`EmptyState`](../components/README.md) and [`MediaCard`](../components/mediacard.md); gallery tiles use [`AlbumCard`](../components/albumcard.md); Onevra `GridView`, `Dialog`, `TagInput`, `Select`, `HoldToConfirm`, `TextBox`, `Badge`, `Button`, `IconButton`, `ProgressRing`, `lucide.Trash`)
 
 ## Overview
 
 Adds transactional album and tag repository operations, safe on-drive album folder helpers, a generation-guarded `albums.Controller`, and the **Albums** screen (`ScreenAlbums`) with searchable gallery cards, member detail view, inline tagging, move-to-album reassignment, and four Onevra `Dialog` flows wired end-to-end into `internal/app`.
 
-No new custom widget was introduced under `internal/ui/components/`; all controls compose existing Onevra primitives and [`EmptyState`](../components/README.md). Note that Slice 4 bounded catalog pagination (`3ce58dd`, `8a033d5`) is already on `main` and documented separately in [thumbnails-and-media-catalog.md](thumbnails-and-media-catalog.md) and [`PaginationBar`](../components/paginationbar.md).
+Gallery/detail views are virtualized `GridView` grids: albums render as [`AlbumCard`](../components/albumcard.md) tiles with cover thumbnails, members as [`MediaCard`](../components/mediacard.md) tiles with stacked Move/Remove/Open/tag actions — both resolving thumbnails through the shared catalog `ThumbService` provider injected at app wiring (no second thumbnail pipeline). Note that Slice 4 bounded catalog pagination (`3ce58dd`, `8a033d5`) is already on `main` and documented separately in [thumbnails-and-media-catalog.md](thumbnails-and-media-catalog.md) and [`PaginationBar`](../components/paginationbar.md).
 
 ## Key files
 
@@ -27,8 +27,8 @@ No new custom widget was introduced under `internal/ui/components/`; all control
 
 ### UI (Onevra / MyGo) & Tests
 - `internal/features/albums/view.go` (`602038a`) — top-level `Controller.View` handling no-drive `EmptyState`, dispatching gallery vs detail view, and keeping all four dialog overlay roots built every frame.
-- `internal/features/albums/gallery_view.go` (`602038a`) — searchable gallery with `TextBox`, `Badge` counts, `format.Bytes`, `ProgressRing` loading state, `EmptyState` variants (error, empty library, no match), and `ScrollView` album cards.
-- `internal/features/albums/detail_view.go` (`602038a`) — album detail header (`Back`, `Rename`, `Merge`, `Delete` with `lucide.Trash`), `ScrollView` member rows with typed kind `Badge`, inline Onevra `components.TagInput` when writable or static `components.Badge` pills when read-only, move-to-album `components.Select` excluding the current album, and `Remove`/`Open` actions.
+- `internal/features/albums/gallery_view.go` (`602038a`) — searchable gallery with `TextBox`, `Badge` counts, `format.Bytes`, `ProgressRing` loading state, `EmptyState` variants (error, empty library, no match), and a virtualized `components.GridView` of `AlbumCard` tiles (cover thumbnails via the shared catalog `ThumbService` provider; `AlbumSummary` carries cover id/hash/MIME).
+- `internal/features/albums/detail_view.go` (`602038a`) — album detail header (`Back`, `Rename`, `Merge`, `Delete` with `lucide.Trash`), virtualized `components.GridView` of member cards (`MediaCard` thumbnails plus stacked Move `Select` / `Remove`+`Open` actions and inline Onevra `components.TagInput` when writable or static `components.Badge` pills when read-only; move-to-album `Select` excludes the current album).
 - `internal/features/albums/dialogs.go` (`602038a`) — four always-built Onevra `components.Dialog` roots for Create, Rename, Merge, and Delete; Delete uses `components.HoldToConfirm` with `HoldDanger` stating media files remain safe on disk.
 - `internal/features/albums/albums_test.go` (`cfaf432`) — 12 test functions + subtests covering folder helpers, rollback/collision/double-failure, read-only guards for all 7 write methods, lifecycle, and headless `ui.NewTester` gallery/dialog/detail/`TagInput`/`HoldToConfirm` flows.
 - `internal/app/app_test.go` (`791b222`) — adds `TestAppAlbumsNavigationAndLifecycle`.
@@ -36,7 +36,7 @@ No new custom widget was introduced under `internal/ui/components/`; all control
 ## Behavior & contracts
 
 - **SQLite album operations:**
-  - `ListSummaries` orders albums by `name COLLATE NOCASE ASC` with member count, total bytes, and newest member `CoverRelPath`.
+  - `ListSummaries` orders albums by `name COLLATE NOCASE ASC` with member count, total bytes, and newest member `CoverRelPath` plus `CoverID`/`CoverHash`/`CoverMIME` for cover thumbnails.
   - `Update` rewrites member `current_relative_path` prefixes inside a transaction using exact `substr` matching (avoiding `LIKE` wildcard hazards) so `media_items_fts` stays synced via trigger.
   - `Delete` deletes only the album row; `media_items` rows remain intact with `album_id` cleared by FK `ON DELETE SET NULL`.
   - `Merge` rejects self-merge and missing target inside one transaction, reassigns `album_id`, and deletes the source album row without moving physical files on disk.

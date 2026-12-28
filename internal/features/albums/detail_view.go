@@ -11,6 +11,7 @@ import (
 	"painless-new/internal/domain"
 	"painless-new/internal/lib/format"
 	"painless-new/internal/ui/components/emptystate"
+	"painless-new/internal/ui/components/mediacard"
 )
 
 func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
@@ -144,23 +145,29 @@ func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
 		return
 	}
 
-	ctx.Key("albums-detail-scroll")
-	components.ScrollView(ctx, components.ScrollViewOptions{}).
-		FillWidth().
-		Grow(1).
-		Shrink(1).
-		MinHeight(0).
-		Children(func() {
-			ui.Column(ctx).FillWidth().Gap(10).Padding(0, 0, 12, 0).Children(func() {
-				for _, member := range snap.Media {
-					member := member
-					c.buildMemberRow(ctx, snap, member, destinations)
-				}
-			})
-		})
+	presentIDs := make([]int64, len(snap.Media))
+	for i, member := range snap.Media {
+		presentIDs[i] = member.ID
+	}
+	c.syncGridSelection(&c.detailSelection, &c.detailCursor, presentIDs)
+
+	ctx.Key("albums-detail-grid")
+	components.GridView(ctx, &c.detailGrid, len(snap.Media), detailCardWidth, detailCellHeight, func(i int) {
+		if i < 0 || i >= len(snap.Media) {
+			return
+		}
+		c.buildMemberCard(ctx, snap, snap.Media[i], destinations)
+	}).Fill()
 }
 
-func (c *Controller) buildMemberRow(ctx *ui.Context, snap Snapshot, member domain.MediaItem, destinations []Summary) {
+// detailCardWidth/detailCellHeight size member grid cells: media card on
+// top, then Move/Remove/Open actions and the tag editor below it.
+const (
+	detailCardWidth  = 232
+	detailCellHeight = 408
+)
+
+func (c *Controller) buildMemberCard(ctx *ui.Context, snap Snapshot, member domain.MediaItem, destinations []Summary) {
 	t := ctx.Theme()
 
 	c.mu.RLock()
@@ -169,58 +176,45 @@ func (c *Controller) buildMemberRow(ctx *ui.Context, snap Snapshot, member domai
 
 	ctx.Key(fmt.Sprintf("album-member-%d", member.ID))
 	ui.Column(ctx).
-		FillWidth().
-		Gap(10).
-		Padding(14, 16).
+		Fill().
+		Gap(8).
+		Padding(10).
 		Radius(12).
 		Background(t.Surface).
 		Border(1, t.Border).
 		Children(func() {
-			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
-				ui.Column(ctx).Grow(1).Shrink(1).MinWidth(160).Gap(3).Children(func() {
-					ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-						components.Text(ctx, member.Name()).
-							FontSize(14).
-							FontWeight(600).
-							TextColor(t.Text).
-							SingleLine().
-							Ellipsis("…")
-						components.Badge(ctx, string(member.Kind()), components.BadgeOptions{
-							Tone: components.BadgeNeutral,
-						})
-						components.Text(ctx, format.Bytes(safeBytes(member.FileSize))).
-							FontSize(12).
-							TextColor(t.TextMuted).
-							Shrink(0)
+			ui.Box(ctx).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+				thumb, state := c.thumbFor(member)
+				mediacard.MediaCard(ctx, mediacard.Options{
+					Item:     member,
+					Thumb:    thumb,
+					State:    state,
+					Selected: c.detailSelection.Has(member.ID),
+				})
+			})
+
+			// Actions stack in two rows so they fit the narrow grid cell:
+			// Move select full-width, then Remove/Open side by side.
+			c.buildMoveSelect(ctx, snap, member, destinations)
+
+			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				ctx.Key(fmt.Sprintf("album-member-remove-%d", member.ID))
+				ui.Box(ctx).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					removeBtn := components.Button(ctx, "Remove", components.ButtonOutline).FillWidth().Disabled(snap.ReadOnly)
+					removeBtn.OnClick(func() {
+						c.SubmitRemoveMember(member.ID)
 					})
-					components.Text(ctx, member.CurrentRelativePath).
-						FontSize(11).
-						TextColor(t.TextMuted).
-						SingleLine().
-						Ellipsis("…")
 				})
 
-				ui.Row(ctx).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
-					c.buildMoveSelect(ctx, snap, member, destinations)
-
-					ctx.Key(fmt.Sprintf("album-member-remove-%d", member.ID))
-					ui.Box(ctx).Shrink(0).Children(func() {
-						removeBtn := components.Button(ctx, "Remove", components.ButtonOutline).Disabled(snap.ReadOnly)
-						removeBtn.OnClick(func() {
-							c.SubmitRemoveMember(member.ID)
+				if openItem != nil {
+					ctx.Key(fmt.Sprintf("album-member-open-%d", member.ID))
+					ui.Box(ctx).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						openBtn := components.Button(ctx, "Open", components.ButtonGhost).FillWidth()
+						openBtn.OnClick(func() {
+							openItem(member, snap.Media)
 						})
 					})
-
-					if openItem != nil {
-						ctx.Key(fmt.Sprintf("album-member-open-%d", member.ID))
-						ui.Box(ctx).Shrink(0).Children(func() {
-							openBtn := components.Button(ctx, "Open", components.ButtonGhost)
-							openBtn.OnClick(func() {
-								openItem(member, snap.Media)
-							})
-						})
-					}
-				})
+				}
 			})
 
 			c.buildMemberTags(ctx, snap, member)
@@ -244,7 +238,7 @@ func (c *Controller) buildMoveSelect(ctx *ui.Context, snap Snapshot, member doma
 	}
 
 	ctx.Key(fmt.Sprintf("album-member-move-%d", member.ID))
-	ui.Box(ctx).Width(156).Shrink(0).Children(func() {
+	ui.Box(ctx).FillWidth().MinWidth(0).Children(func() {
 		sel := components.Select(ctx, &targetID)
 		sel.Trigger.FillWidth().
 			Label("Move " + member.Name() + " to album").

@@ -8,6 +8,7 @@ import (
 
 func (a *App) initAlbums() {
 	a.albums = albums.NewController()
+	a.albums.SetThumbProvider(a.catalog.ThumbFor)
 	a.albums.OnNotify = a.store.Notify
 	a.albums.OnStateChanged = func() {
 		a.store.Bus().Publish(Event{Kind: EventAlbumsChanged})

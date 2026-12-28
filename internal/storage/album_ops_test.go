@@ -60,13 +60,13 @@ func TestAlbumListSummaries(t *testing.T) {
 	}
 
 	// Case-insensitive alphabetical order: alpha, Beta, Zeta.
-	if summaries[0].Album.ID != alpha.ID || summaries[0].ItemCount != 0 || summaries[0].TotalBytes != 0 || summaries[0].CoverRelPath != "" {
+	if summaries[0].Album.ID != alpha.ID || summaries[0].ItemCount != 0 || summaries[0].TotalBytes != 0 || summaries[0].CoverRelPath != "" || summaries[0].CoverID != 0 {
 		t.Fatalf("alpha summary unexpected: %+v", summaries[0])
 	}
-	if summaries[1].Album.ID != beta.ID || summaries[1].ItemCount != 2 || summaries[1].TotalBytes != 4600 || summaries[1].CoverRelPath != "albums/beta/old.jpg" {
+	if summaries[1].Album.ID != beta.ID || summaries[1].ItemCount != 2 || summaries[1].TotalBytes != 4600 || summaries[1].CoverRelPath != "albums/beta/old.jpg" || summaries[1].CoverID <= 0 || summaries[1].CoverHash == "" || summaries[1].CoverMIME == "" {
 		t.Fatalf("beta summary unexpected: %+v", summaries[1])
 	}
-	if summaries[2].Album.ID != zeta.ID || summaries[2].ItemCount != 1 || summaries[2].TotalBytes != 5000 || summaries[2].CoverRelPath != "albums/zeta/clip.mp4" {
+	if summaries[2].Album.ID != zeta.ID || summaries[2].ItemCount != 1 || summaries[2].TotalBytes != 5000 || summaries[2].CoverRelPath != "albums/zeta/clip.mp4" || summaries[2].CoverID <= 0 || summaries[2].CoverMIME != "video/mp4" {
 		t.Fatalf("zeta summary unexpected: %+v", summaries[2])
 	}
 }
