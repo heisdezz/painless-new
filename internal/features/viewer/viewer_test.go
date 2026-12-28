@@ -3,10 +3,12 @@ package viewer
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -219,6 +221,39 @@ func TestLogicHelpers(t *testing.T) {
 	if z3.Scale != 1.5 || z3.PanX != -50 || z3.PanY != -50 {
 		t.Fatalf("partial retrace = %+v, want scale1.5 pan(-50,-50)", z3)
 	}
+	// Curved step: 15% at 1x tapering down with zoom; zoom-out mirrors it.
+	if got := ZoomStepIn(1); math.Abs(got-1.15) > 1e-9 {
+		t.Fatalf("ZoomStepIn(1) = %v, want 1.15", got)
+	}
+	prev := math.Inf(1)
+	for _, z := range []float64{1, 1.5, 2, 4, 8} {
+		inc := ZoomIncrement(z)
+		if inc >= prev {
+			t.Fatalf("ZoomIncrement(%v) = %v, want decreasing", z, inc)
+		}
+		prev = inc
+	}
+	if got := ZoomIncrement(8); math.Abs(got-0.15/5.2) > 1e-9 {
+		t.Fatalf("ZoomIncrement(8) = %v, want ~0.0288", got)
+	}
+	if got := ZoomStepOut(1); got != 1 {
+		t.Fatalf("ZoomStepOut(1) = %v, want 1", got)
+	}
+	if got, want := ZoomStepOut(1.15), 1.0/1.15; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("ZoomStepOut(1.15) = %v, want %v (exact retrace)", got, want)
+	}
+	if ZoomStepOut(8) <= ZoomStepOut(2) {
+		t.Fatalf("zoom-out step at 8x (%v) should be finer than at 2x (%v)", ZoomStepOut(8), ZoomStepOut(2))
+	}
+	for _, z := range []float64{1, 1.5, 2, 4, 7} {
+		back := z * ZoomStepIn(z) * ZoomStepOut(z*ZoomStepIn(z))
+		if math.Abs(back-z) > 1e-3 {
+			t.Fatalf("round trip at %v = %v, want back to start", z, back)
+		}
+	}
+	if ZoomCurveScale(1) != 1 || ZoomCurveScale(8) >= ZoomCurveScale(2) {
+		t.Fatalf("curve scale tapers: 1x=%v 2x=%v 8x=%v", ZoomCurveScale(1), ZoomCurveScale(2), ZoomCurveScale(8))
+	}
 }
 
 func TestImageOpenZoomPanResetAndNavigate(t *testing.T) {
@@ -279,20 +314,22 @@ func TestImageOpenZoomPanResetAndNavigate(t *testing.T) {
 	if err := tt.Click("Zoom in"); err != nil {
 		t.Fatalf("click Zoom in: %v texts %q", err, tt.Texts())
 	}
-	if s := e.ctrl.Snapshot(); s.Zoom.Scale != 2.5 {
-		t.Fatalf("Zoom in from 2 = %v, want 2.5", s.Zoom.Scale)
+	wantAfterIn := 2 * ZoomStepIn(2) // curved step: ~9.4% at 2x, not a flat 25%
+	if s := e.ctrl.Snapshot(); math.Abs(s.Zoom.Scale-wantAfterIn) > 1e-9 {
+		t.Fatalf("Zoom in from 2 = %v, want %v", s.Zoom.Scale, wantAfterIn)
 	}
 	tt.Frame()
-	if !tt.HasText("250%") {
-		t.Fatalf("expected 250%% indicator, texts %q", tt.Texts())
+	if pct := fmt.Sprintf("%d%%", int(wantAfterIn*100+0.5)); !tt.HasText(pct) {
+		t.Fatalf("expected %s indicator, texts %q", pct, tt.Texts())
 	}
 	tt.Key(0, ui.KeyEqual)
-	if s := e.ctrl.Snapshot(); s.Zoom.Scale != 3.125 {
-		t.Fatalf("KeyEqual ZoomIn = %v, want 3.125", s.Zoom.Scale)
+	wantAfterKeyIn := wantAfterIn * ZoomStepIn(wantAfterIn)
+	if s := e.ctrl.Snapshot(); math.Abs(s.Zoom.Scale-wantAfterKeyIn) > 1e-9 {
+		t.Fatalf("KeyEqual ZoomIn = %v, want %v", s.Zoom.Scale, wantAfterKeyIn)
 	}
 	tt.Key(0, ui.KeyMinus)
-	if s := e.ctrl.Snapshot(); s.Zoom.Scale != 2.5 {
-		t.Fatalf("KeyMinus ZoomOut = %v, want 2.5", s.Zoom.Scale)
+	if s := e.ctrl.Snapshot(); math.Abs(s.Zoom.Scale-wantAfterIn) > 1e-3 {
+		t.Fatalf("KeyMinus ZoomOut = %v, want back near %v", s.Zoom.Scale, wantAfterIn)
 	}
 	if err := tt.Click("Reset view"); err != nil {
 		t.Fatalf("click Reset view: %v texts %q", err, tt.Texts())
@@ -347,8 +384,8 @@ func TestVideoAutoplayThrottlerTransportAndExit(t *testing.T) {
 	}
 	tt.Wheel(vrect.X+vrect.W/2, vrect.Y+vrect.H/2, 0, -120)
 	tt.Frame()
-	if s := e.ctrl.Snapshot(); s.Zoom.Scale != 1.25 {
-		t.Fatalf("video wheel zoom = %+v, want 1.25 (one notch)", s.Zoom)
+	if s := e.ctrl.Snapshot(); s.Zoom.Scale != 1.15 {
+		t.Fatalf("video wheel zoom = %+v, want 1.15 (first curved notch)", s.Zoom)
 	}
 	vcx, vcy := vrect.X+vrect.W/2, vrect.Y+vrect.H/2
 	vbase := e.ctrl.Snapshot().Zoom

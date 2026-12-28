@@ -608,8 +608,20 @@ func (c *Controller) zoomAt(x, y float32, factor float64, snap bool) {
 
 // ZoomIn steps zoom in by 25% around the stage center (animated).
 // ZoomOut steps back toward fit along the retrace path.
-func (c *Controller) ZoomIn()  { cx, cy := c.stageCenter(); c.zoomAt(cx, cy, 1.25, false) }
-func (c *Controller) ZoomOut() { cx, cy := c.stageCenter(); c.zoomAt(cx, cy, 1/1.25, false) }
+func (c *Controller) ZoomIn() {
+	cx, cy := c.stageCenter()
+	c.mu.RLock()
+	f := ZoomStepIn(c.zoom.Scale)
+	c.mu.RUnlock()
+	c.zoomAt(cx, cy, f, false)
+}
+func (c *Controller) ZoomOut() {
+	cx, cy := c.stageCenter()
+	c.mu.RLock()
+	f := ZoomStepOut(c.zoom.Scale)
+	c.mu.RUnlock()
+	c.zoomAt(cx, cy, f, false)
+}
 
 func (c *Controller) stageCenter() (float32, float32) {
 	c.mu.RLock()
@@ -657,7 +669,8 @@ func (c *Controller) consumeSnap() bool {
 }
 
 // handleStageInput is the stage's unified zoom/pan handler (reference
-// viewer semantics): wheel notch = 1.25x step, touchpad precise scroll =
+// viewer semantics): wheel notch = one curved step (see ZoomStepIn/Out),
+// touchpad precise scroll =
 // continuous exp(-DY/240) zoom at the cursor, pinch = ev.Scale, sideways
 // wheel = horizontal pan, primary-drag = pan while zoomed, double-click =
 // reset when zoomed else zoom 2x at the cursor. Gesture-driven changes
@@ -729,15 +742,19 @@ func (c *Controller) handleStageInput(ev ui.InputEvent) bool {
 			}
 			return false
 		}
+		c.mu.RLock()
+		curZoom := c.zoom.Scale
+		c.mu.RUnlock()
 		var factor float64
 		switch {
 		case ev.Precise:
-			// Touchpad: many small continuous deltas -> smooth zoom.
-			factor = math.Exp(-float64(ev.DY) / 240)
+			// Touchpad: many small continuous deltas -> smooth zoom,
+			// scaled by the same curve so it slows as zoom deepens.
+			factor = math.Exp(-float64(ev.DY) / 240 * ZoomCurveScale(curZoom))
 		case ev.DY < 0:
-			factor = 1.25
+			factor = ZoomStepIn(curZoom)
 		default:
-			factor = 1 / 1.25
+			factor = ZoomStepOut(curZoom)
 		}
 		c.zoomAt(ev.X, ev.Y, factor, true)
 		return true

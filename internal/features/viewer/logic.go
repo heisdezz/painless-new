@@ -18,6 +18,12 @@ import (
 const (
 	minZoom = 1.0
 	maxZoom = 8.0
+	// Zoom step curve: the per-notch increment starts at baseZoomStep
+	// (15% at 1x — a gentler first step than a flat 25%) and tapers
+	// hyperbolically toward maxZoom, so steps get finer the deeper you
+	// zoom in and coarser again on the way back out.
+	baseZoomStep = 0.15
+	zoomCurveK   = 0.6
 	// NarrowCollapseWidth is the window width below which the inspector
 	// collapses in headless layout (shell min width is 820).
 	NarrowCollapseWidth float32 = 900
@@ -75,6 +81,45 @@ func Clock(seconds float64) string {
 	}
 	return fmt.Sprintf("%02d:%02d", total/60, total%60)
 }
+
+// ZoomIncrement is the fractional step size at zoom z: 15% at 1x falling
+// to ~3% at 8x (0.15 / (1 + 0.6*(z-1))).
+func ZoomIncrement(z float64) float64 {
+	if z < minZoom || math.IsNaN(z) {
+		z = minZoom
+	}
+	if z > maxZoom {
+		z = maxZoom
+	}
+	return baseZoomStep / (1 + zoomCurveK*(z-1))
+}
+
+// ZoomStepIn returns the multiplicative factor for one zoom-in notch (or
+// Zoom in press) at zoom z.
+func ZoomStepIn(z float64) float64 { return 1 + ZoomIncrement(z) }
+
+// ZoomStepOut returns the multiplicative factor (<1) for one zoom-out
+// notch at zoom z. It mirrors ZoomStepIn: the step is sized at the
+// destination zoom, so zooming out retraces zoom-in steps (one notch out
+// from 1.15x lands exactly back at 1x) and steps grow as z approaches 1.
+func ZoomStepOut(z float64) float64 {
+	if z <= minZoom || math.IsNaN(z) {
+		return 1
+	}
+	dest := z / ZoomStepIn(z)
+	for range 12 {
+		dest = z / ZoomStepIn(dest)
+	}
+	if dest < minZoom {
+		dest = minZoom
+	}
+	return dest / z
+}
+
+// ZoomCurveScale normalizes ZoomIncrement to 1 at 1x, tapering toward 0
+// at maxZoom. Continuous (touchpad) deltas are scaled by it so precision
+// scrolling also slows down as zoom deepens.
+func ZoomCurveScale(z float64) float64 { return ZoomIncrement(z) / baseZoomStep }
 
 // ZoomState is the retained photo pan/zoom transform (identity at fit).
 type ZoomState struct {
