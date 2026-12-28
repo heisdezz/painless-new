@@ -61,31 +61,36 @@ type Controller struct {
 	detailGrid       components.GridState
 	detailCursor     int
 	detailSelection  ui.Selection[any]
+	detailIDs        []int64 // filtered member IDs from the last detail build
 
 	// Retained UI state (owned by UI thread; view builders bind directly).
-	search            string
-	memberTags        map[int64][]string
-	moveTargets       map[int64]int64
-	createOpen        bool
-	createName        string
-	createDesc        string
-	renameOpen        bool
-	renameName        string
-	renameDesc        string
-	mergeOpen         bool
-	mergeTargetID     int64
-	moveOpen          bool
-	moveMediaIDs      []int64
-	moveTargetID      int64
-	moveSearch        string // bound TextBox value (UI thread)
-	moveSearchSeen    string // last value the debounce was scheduled for
-	moveSearchApplied string // debounced filter actually applied to the list
-	moveSearchGen     uint64
-	tagsOpen          bool
-	tagsMediaID       int64
-	tagsDraft         []string
-	deleteOpen        bool
-	deleteConfirmed   bool
+	search              string
+	detailSearch        string // bound TextBox draft (UI thread)
+	detailSearchSeen    string // last draft the debounce was scheduled for
+	detailSearchApplied string // debounced filter actually applied to the detail grid
+	detailSearchGen     uint64
+	memberTags          map[int64][]string
+	moveTargets         map[int64]int64
+	createOpen          bool
+	createName          string
+	createDesc          string
+	renameOpen          bool
+	renameName          string
+	renameDesc          string
+	mergeOpen           bool
+	mergeTargetID       int64
+	moveOpen            bool
+	moveMediaIDs        []int64
+	moveTargetID        int64
+	moveSearch          string // bound TextBox value (UI thread)
+	moveSearchSeen      string // last value the debounce was scheduled for
+	moveSearchApplied   string // debounced filter actually applied to the list
+	moveSearchGen       uint64
+	tagsOpen            bool
+	tagsMediaID         int64
+	tagsDraft           []string
+	deleteOpen          bool
+	deleteConfirmed     bool
 
 	// Callbacks wired by internal/app.
 	OnNotify       func(text, toastType string)
@@ -147,6 +152,9 @@ func NewController() *Controller {
 	c.detailGrid.Key = func(i int) any {
 		c.mu.RLock()
 		defer c.mu.RUnlock()
+		if i >= 0 && i < len(c.detailIDs) {
+			return c.detailIDs[i]
+		}
 		if i >= 0 && i < len(c.media) {
 			return c.media[i].ID
 		}
@@ -155,6 +163,14 @@ func NewController() *Controller {
 	c.detailGrid.Label = func(i int) string {
 		c.mu.RLock()
 		defer c.mu.RUnlock()
+		if i >= 0 && i < len(c.detailIDs) {
+			id := c.detailIDs[i]
+			for _, m := range c.media {
+				if m.ID == id {
+					return m.Name()
+				}
+			}
+		}
 		if i >= 0 && i < len(c.media) {
 			return c.media[i].Name()
 		}
@@ -200,14 +216,38 @@ func (c *Controller) openGalleryAt(i int) {
 
 func (c *Controller) openDetailAt(i int) {
 	c.mu.RLock()
-	if i < 0 || i >= len(c.media) || c.OnOpenItem == nil {
+	if c.OnOpenItem == nil {
 		c.mu.RUnlock()
 		return
 	}
-	item := c.media[i]
-	items := slices.Clone(c.media)
+	var item domain.MediaItem
+	var items []domain.MediaItem
+	found := false
+	if i >= 0 && i < len(c.detailIDs) {
+		byID := make(map[int64]domain.MediaItem, len(c.media))
+		for _, m := range c.media {
+			byID[m.ID] = m
+		}
+		items = make([]domain.MediaItem, 0, len(c.detailIDs))
+		for _, id := range c.detailIDs {
+			if m, ok := byID[id]; ok {
+				items = append(items, m)
+			}
+		}
+		if m, ok := byID[c.detailIDs[i]]; ok {
+			item = m
+			found = true
+		}
+	} else if i >= 0 && i < len(c.media) {
+		item = c.media[i]
+		items = slices.Clone(c.media)
+		found = true
+	}
 	cb := c.OnOpenItem
 	c.mu.RUnlock()
+	if !found {
+		return
+	}
 	cb(item, items)
 }
 
@@ -262,9 +302,11 @@ func (c *Controller) Attach(drive *domain.DriveInfo, albumStore AlbumStore, medi
 	c.loadErr = ""
 
 	c.search = ""
+	c.resetDetailSearchLocked()
 	c.memberTags = make(map[int64][]string)
 	c.moveTargets = make(map[int64]int64)
 	c.galleryIDs = nil
+	c.detailIDs = nil
 	c.gallerySelection.Clear()
 	c.galleryCursor = -1
 	c.detailSelection.Clear()
@@ -288,6 +330,8 @@ func (c *Controller) Attach(drive *domain.DriveInfo, albumStore AlbumStore, medi
 func (c *Controller) CancelAndWait() {
 	c.mu.Lock()
 	c.gen++
+	c.detailSearchGen++
+	c.moveSearchGen++
 	cancel := c.cancel
 	c.ctx = nil
 	c.cancel = nil
@@ -517,6 +561,8 @@ func (c *Controller) OpenAlbum(id int64) {
 	c.tags = make(map[int64][]domain.Tag)
 	c.memberTags = make(map[int64][]string)
 	c.moveTargets = make(map[int64]int64)
+	c.detailIDs = nil
+	c.resetDetailSearchLocked()
 	c.detailSelection.Clear()
 	c.detailCursor = -1
 	c.closeDialogsLocked()
@@ -542,10 +588,56 @@ func (c *Controller) BackToGallery() {
 	c.tags = make(map[int64][]domain.Tag)
 	c.memberTags = make(map[int64][]string)
 	c.moveTargets = make(map[int64]int64)
+	c.detailIDs = nil
+	c.resetDetailSearchLocked()
 	c.closeDialogsLocked()
 	c.mu.Unlock()
 
 	c.emitChange()
+}
+
+func (c *Controller) resetDetailSearchLocked() {
+	c.detailSearch = ""
+	c.detailSearchSeen = ""
+	c.detailSearchApplied = ""
+	c.detailSearchGen++
+}
+
+// ClearDetailSearch clears the album detail search immediately and cancels any pending debounce.
+func (c *Controller) ClearDetailSearch() {
+	c.mu.Lock()
+	c.resetDetailSearchLocked()
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// scheduleDetailSearchDebounce watches detailSearch drafts and applies the
+// filter after a short pause so typing doesn't churn grid layout/selection.
+func (c *Controller) scheduleDetailSearchDebounce() {
+	c.mu.Lock()
+	if c.detailSearch == c.detailSearchSeen {
+		c.mu.Unlock()
+		return
+	}
+	c.detailSearchSeen = c.detailSearch
+	c.detailSearchGen++
+	gen := c.detailSearchGen
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		time.Sleep(moveSearchDebounceDelay)
+		c.mu.Lock()
+		current := c.detailSearchGen == gen
+		if current {
+			c.detailSearchApplied = c.detailSearch
+		}
+		c.mu.Unlock()
+		if current {
+			c.emitChange()
+		}
+	}()
 }
 
 // OpenCreateDialog opens the create-album dialog when the controller is writable.

@@ -133,6 +133,9 @@ func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
 	}
 
 	if len(snap.Media) == 0 {
+		c.mu.Lock()
+		c.detailIDs = nil
+		c.mu.Unlock()
 		ctx.Key("albums-detail-empty")
 		ui.Box(ctx).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 			emptystate.EmptyState(ctx, emptystate.Options{
@@ -144,25 +147,75 @@ func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
 		return
 	}
 
-	presentIDs := make([]int64, len(snap.Media))
-	for i, member := range snap.Media {
+	// Search bar (debounced 300ms via scheduleDetailSearchDebounce).
+	ctx.Key("albums-detail-search-row")
+	ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Box(ctx).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			c.mu.Lock()
+			components.TextBox(ctx, &c.detailSearch, components.TextBoxOptions{
+				LeadingIcon: lucide.Search(),
+			}).FillWidth().Label("Search album media").Placeholder("Search name, path, type, or tag…")
+			c.mu.Unlock()
+		})
+		c.mu.RLock()
+		hasDraft := c.detailSearch != "" || c.detailSearchApplied != ""
+		appliedQuery := c.detailSearchApplied
+		c.mu.RUnlock()
+		if hasDraft {
+			components.Button(ctx, "Clear", components.ButtonGhost).
+				Label("Clear search").
+				OnClick(c.ClearDetailSearch)
+		}
+		_ = appliedQuery
+	})
+	c.scheduleDetailSearchDebounce()
+
+	c.mu.RLock()
+	appliedQuery := c.detailSearchApplied
+	c.mu.RUnlock()
+	filtered := filterAlbumMedia(snap.Media, snap.Tags, appliedQuery)
+	if strings.TrimSpace(appliedQuery) != "" {
+		components.Text(ctx, fmt.Sprintf("Showing %d of %d", len(filtered), len(snap.Media))).
+			FontSize(11).
+			TextColor(t.TextMuted)
+	}
+
+	presentIDs := make([]int64, len(filtered))
+	for i, member := range filtered {
 		presentIDs[i] = member.ID
 	}
+	c.mu.Lock()
+	c.detailIDs = presentIDs
+	c.mu.Unlock()
 	c.syncGridSelection(&c.detailSelection, &c.detailCursor, presentIDs)
 
+	if len(filtered) == 0 {
+		ctx.Key("albums-detail-no-match")
+		ui.Box(ctx).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+			emptystate.EmptyState(ctx, emptystate.Options{
+				Icon:        lucide.Search,
+				Title:       "No matching media",
+				Description: fmt.Sprintf("No items in this album match %q.", strings.TrimSpace(appliedQuery)),
+				ActionLabel: "Clear Search",
+				OnAction:    c.ClearDetailSearch,
+			})
+		})
+		return
+	}
+
 	ctx.Key("albums-detail-grid")
-	components.GridView(ctx, &c.detailGrid, len(snap.Media), mediacard.CardWidth, mediacard.CardHeight, func(i int) {
-		if i < 0 || i >= len(snap.Media) {
+	components.GridView(ctx, &c.detailGrid, len(filtered), mediacard.CardWidth, mediacard.CardHeight, func(i int) {
+		if i < 0 || i >= len(filtered) {
 			return
 		}
-		c.buildMemberCard(ctx, snap, snap.Media[i], destinations)
+		c.buildMemberCard(ctx, snap, filtered, filtered[i], destinations)
 	}).Fill()
 }
 
 // buildMemberCard renders a bare media card (thumbnail + basic details).
 // All actions live in the card's flat right-click context menu:
 // Open, Move to… (modal), Set tags (modal), and Delete (remove from album).
-func (c *Controller) buildMemberCard(ctx *ui.Context, snap Snapshot, member domain.MediaItem, destinations []Summary) {
+func (c *Controller) buildMemberCard(ctx *ui.Context, snap Snapshot, visible []domain.MediaItem, member domain.MediaItem, destinations []Summary) {
 	c.mu.RLock()
 	openItem := c.OnOpenItem
 	c.mu.RUnlock()
@@ -180,7 +233,7 @@ func (c *Controller) buildMemberCard(ctx *ui.Context, snap Snapshot, member doma
 	moveIDs := []int64{member.ID}
 	if c.detailSelection.Has(member.ID) {
 		selected := make([]int64, 0)
-		for _, m := range snap.Media {
+		for _, m := range visible {
 			if c.detailSelection.Has(m.ID) {
 				selected = append(selected, m.ID)
 			}
@@ -195,7 +248,7 @@ func (c *Controller) buildMemberCard(ctx *ui.Context, snap Snapshot, member doma
 	}
 	components.ContextMenu(ctx, card, func(m *components.Menu) {
 		if m.Item("Open").Disabled(openItem == nil).Chosen() && openItem != nil {
-			openItem(member, snap.Media)
+			openItem(member, visible)
 		}
 		if m.Item(moveLabel).Disabled(snap.ReadOnly || len(destinations) == 0).Chosen() {
 			c.OpenMoveDialog(moveIDs)
@@ -208,6 +261,31 @@ func (c *Controller) buildMemberCard(ctx *ui.Context, snap Snapshot, member doma
 			c.SubmitRemoveMember(member.ID)
 		}
 	})
+}
+
+func filterAlbumMedia(media []domain.MediaItem, tagsByMedia map[int64][]domain.Tag, query string) []domain.MediaItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return media
+	}
+	out := make([]domain.MediaItem, 0, len(media))
+	for _, m := range media {
+		if strings.Contains(strings.ToLower(m.Name()), q) ||
+			strings.Contains(strings.ToLower(m.CurrentRelativePath), q) ||
+			strings.Contains(strings.ToLower(m.MIMEType), q) ||
+			strings.Contains(strings.ToLower(string(m.Kind())), q) ||
+			strings.Contains(strings.ToLower(m.MetadataJSON), q) {
+			out = append(out, m)
+			continue
+		}
+		for _, tg := range tagsByMedia[m.ID] {
+			if strings.Contains(strings.ToLower(tg.Name), q) {
+				out = append(out, m)
+				break
+			}
+		}
+	}
+	return out
 }
 
 func otherAlbums(summaries []Summary, excludeID int64) []Summary {

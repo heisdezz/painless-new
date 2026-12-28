@@ -1262,3 +1262,82 @@ func TestUIDetailBatchMoveSelectedItems(t *testing.T) {
 		return len(env.ctrl.Snapshot().Media) == 1
 	})
 }
+
+func TestUIDetailSearchDebounceAndReset(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	alpha := env.seedAlbumAndFile(t, "Alpha", "albums/Alpha", "alpha desc")
+	sunset := env.seedMedia(t, "hash-ds-1", "albums/Alpha/sunset.jpg", "image/jpeg", 100, &alpha.ID)
+	_ = env.seedMedia(t, "hash-ds-2", "albums/Alpha/mountain.png", "image/png", 200, &alpha.ID)
+	if _, err := env.tagRepo.SetMediaTags(ctx, sunset.ID, []string{"vacation"}); err != nil {
+		t.Fatal(err)
+	}
+	env.attach(t)
+	env.ctrl.OpenAlbum(alpha.ID)
+	waitFor(t, "detail loaded with 2 members", func() bool {
+		return env.ctrl.Snapshot().SelectedAlbum != nil && len(env.ctrl.Snapshot().Media) == 2
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		env.ctrl.View(c, 0)
+	}, 1024, 760)
+	tt.Frame()
+	if !tt.HasText("sunset.jpg") || !tt.HasText("mountain.png") {
+		t.Fatalf("expected both items visible initially, texts: %q", tt.Texts())
+	}
+
+	// Typing updates draft immediately, but grid is not filtered until debounce elapses.
+	env.ctrl.mu.Lock()
+	env.ctrl.detailSearch = "vacation"
+	env.ctrl.mu.Unlock()
+	tt.Frame()
+	if !tt.HasText("sunset.jpg") || !tt.HasText("mountain.png") {
+		t.Fatalf("expected items unfiltered before debounce completes, texts: %q", tt.Texts())
+	}
+
+	waitFor(t, "debounced search applied", func() bool {
+		env.ctrl.mu.RLock()
+		defer env.ctrl.mu.RUnlock()
+		return env.ctrl.detailSearchApplied == "vacation"
+	})
+	tt.Frame()
+	if !tt.HasText("sunset.jpg") || tt.HasText("mountain.png") || !tt.HasText("Showing 1 of 2") {
+		t.Fatalf("expected tag-filtered detail view showing sunset.jpg only, texts: %q", tt.Texts())
+	}
+
+	// No-match state renders Clear Search button which resets immediately.
+	env.ctrl.mu.Lock()
+	env.ctrl.detailSearch = "nonexistent"
+	env.ctrl.mu.Unlock()
+	tt.Frame()
+	waitFor(t, "no-match debounce applied", func() bool {
+		env.ctrl.mu.RLock()
+		defer env.ctrl.mu.RUnlock()
+		return env.ctrl.detailSearchApplied == "nonexistent"
+	})
+	tt.Frame()
+	if !tt.HasText("No matching media") {
+		t.Fatalf("expected 'No matching media' empty state, texts: %q", tt.Texts())
+	}
+	if err := tt.Click("Clear Search"); err != nil {
+		t.Fatalf("click Clear Search: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("sunset.jpg") || !tt.HasText("mountain.png") {
+		t.Fatalf("expected both items restored after Clear Search, texts: %q", tt.Texts())
+	}
+
+	// BackToGallery clears any pending or applied detail search.
+	env.ctrl.mu.Lock()
+	env.ctrl.detailSearch = "sunset"
+	env.ctrl.detailSearchApplied = "sunset"
+	env.ctrl.mu.Unlock()
+	env.ctrl.BackToGallery()
+	env.ctrl.mu.RLock()
+	gotDraft, gotApplied := env.ctrl.detailSearch, env.ctrl.detailSearchApplied
+	env.ctrl.mu.RUnlock()
+	if gotDraft != "" || gotApplied != "" {
+		t.Fatalf("expected detail search cleared on BackToGallery, got draft=%q applied=%q", gotDraft, gotApplied)
+	}
+}
