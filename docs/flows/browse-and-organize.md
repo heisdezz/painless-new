@@ -2,7 +2,7 @@
 
 - **Status:** Live
 - **Actor:** User / Thumbnail Worker Pool
-- **Last updated:** 2026-12-28
+- **Last updated:** 2026-12-31
 - **Previous flow:** [Drive Onboarding](drive-onboarding.md) · [Discover & Staging](discover-and-staging.md)
 - **Next flow:** [Media Viewing](media-viewing.md)
 - **Master map:** [App Flows](README.md) · [Implementation Status](../implementation/status.md)
@@ -29,7 +29,7 @@
 - **Route / Trigger:** `ScreenAlbums` via sidebar.
 - **Action:**
   - In the **Albums Gallery**, search albums (`components.TextBox`), view item counts and `format.Bytes` totals, open an album, or handle loading (`ProgressRing`), error, empty-library, and no-match `EmptyState` views.
-  - In the **Album Detail View**, browse album members (typed kind `Badge`, size, relative path), edit tags inline via Onevra `components.TagInput` when writable (or view static `components.Badge` pills when read-only), reassign members via the move-to-album `components.Select` (excluding the current album), remove members from the album, or open an item (`OnOpenItem` → `ScreenViewer`, placeholder until Slice 6).
+  - In the **Album Detail View**, a compact single-row header (`IconButton` `Back`, `Rename`, `Merge`, `Delete`, inline path/description, combined count · size `Badge`) sits above a single wrapping filter/sort bar with debounced search (`components.TextBox`), media-type segmented tabs (`All` / `Images` / `Videos` / `Favorites`), album-scoped tag filter (`components.Select`), sort selector (`Date`, `Added`, `Name`, `Size`, initialized from the drive's `default_sort` / `default_sort_order`), and asc/desc toggle (`components.ToggleButton`), with inline `Showing X of Y` and `Clear`. Browse bare [`MediaCard`](../components/mediacard.md) tiles and use the flat right-click context menu to open an item (`OnOpenItem` → `ScreenViewer`), move single or multi-selected items via the searchable Move modal, edit tags via the `TagInput` modal, or remove members from the album.
   - Create, Rename, Merge (DB-only — physical files remain untouched on disk), or Delete albums via four always-built Onevra `components.Dialog` roots; Delete uses `components.HoldToConfirm` (`HoldDanger`) confirming that media files remain safe on disk.
   - Read-only drives disable write controls in the UI and enforce controller-level read-only guards emitting `components.ToastWarning`.
 - **Next / Branch:** Album state updates emit `EventAlbumsChanged`, `discover.OnMediaChanged` refreshes albums, and `albums.OnMediaChanged` refreshes Dashboard data, calls `catalog.Refresh()`, and publishes `EventAlbumsChanged`. Catalog multi-select **Tag**, **Move-to-Album**, and **Stage-Delete** floating toolbar actions, member-row thumbnail bitmaps, and album detail pagination UI (backend `ListAlbumMediaPage` is already shipped) are deferred follow-ups.

@@ -26,88 +26,60 @@ func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
 	}
 	destinations := otherAlbums(snap.Summaries, album.ID)
 
+	// Compact single-row header to keep vertical headroom low above the grid.
 	ctx.Key("albums-detail-header")
-	ui.Column(ctx).FillWidth().Gap(8).Children(func() {
-		ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
-			ctx.Key("albums-detail-back")
-			ui.Box(ctx).Shrink(0).Children(func() {
-				backBtn := components.Button(ctx, "", components.ButtonGhost).Label("Back")
-				backBtn.Children(func() {
-					ui.Row(ctx).AlignItems(ui.Center).Gap(6).Children(func() {
-						components.Icon(ctx, lucide.ArrowLeft).Size(14, 14)
-						components.Text(ctx, "Back").SingleLine()
-					})
-				})
-				backBtn.OnClick(c.BackToGallery)
-			})
+	ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		ctx.Key("albums-detail-back")
+		backBtn := components.IconButton(ctx, lucide.ArrowLeft(), "Back", components.IconButtonPlain)
+		backBtn.OnClick(c.BackToGallery)
 
-			ui.Row(ctx).AlignItems(ui.Center).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				components.Icon(ctx, lucide.FolderOpen).Size(18, 18).TextColor(t.Accent).Shrink(0)
-				components.Text(ctx, album.Name).
-					FontSize(20).
-					Bold().
-					TextColor(t.Text).
+		ui.Row(ctx).AlignItems(ui.Center).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			components.Icon(ctx, lucide.FolderOpen).Size(16, 16).TextColor(t.Accent).Shrink(0)
+			components.Text(ctx, album.Name).
+				FontSize(16).
+				Bold().
+				TextColor(t.Text).
+				SingleLine().
+				Ellipsis("…").
+				Shrink(0)
+
+			meta := album.RelativePath
+			if desc := strings.TrimSpace(album.Description); desc != "" {
+				meta += " · " + desc
+			}
+			if meta != "" {
+				components.Text(ctx, meta).
+					FontSize(11).
+					TextColor(t.TextMuted).
 					SingleLine().
-					Ellipsis("…")
-				components.Badge(ctx, formatItemCount(int64(len(snap.Media))), components.BadgeOptions{
-					Tone: components.BadgeNeutral,
-				})
-				components.Badge(ctx, format.Bytes(safeBytes(totalBytes)), components.BadgeOptions{
-					Tone: components.BadgeNeutral,
-				})
-			})
+					Ellipsis("…").
+					Shrink(1).
+					MinWidth(0)
+			}
 
-			ui.Row(ctx).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
-				ctx.Key("albums-detail-rename")
-				ui.Box(ctx).Shrink(0).Children(func() {
-					renameBtn := components.Button(ctx, "", components.ButtonOutline).Label("Rename").Disabled(snap.ReadOnly)
-					renameBtn.Children(func() {
-						ui.Row(ctx).AlignItems(ui.Center).Gap(6).Children(func() {
-							components.Icon(ctx, lucide.Pencil).Size(14, 14)
-							components.Text(ctx, "Rename").SingleLine()
-						})
-					})
-					renameBtn.OnClick(c.OpenRenameDialog)
-				})
-
-				ctx.Key("albums-detail-merge")
-				ui.Box(ctx).Shrink(0).Children(func() {
-					mergeBtn := components.Button(ctx, "", components.ButtonOutline).Label("Merge").Disabled(snap.ReadOnly || len(snap.Summaries) < 2)
-					mergeBtn.Children(func() {
-						ui.Row(ctx).AlignItems(ui.Center).Gap(6).Children(func() {
-							components.Icon(ctx, lucide.Merge).Size(14, 14)
-							components.Text(ctx, "Merge").SingleLine()
-						})
-					})
-					mergeBtn.OnClick(c.OpenMergeDialog)
-				})
-
-				ctx.Key("albums-detail-delete")
-				ui.Box(ctx).Shrink(0).Children(func() {
-					deleteBtn := components.Button(ctx, "", components.ButtonOutline).Label("Delete").Disabled(snap.ReadOnly)
-					if !snap.ReadOnly {
-						deleteBtn.TextColor(t.Danger)
-					}
-					deleteBtn.Children(func() {
-						ui.Row(ctx).AlignItems(ui.Center).Gap(6).Children(func() {
-							components.Icon(ctx, lucide.Trash).Size(14, 14)
-							components.Text(ctx, "Delete").SingleLine()
-						})
-					})
-					deleteBtn.OnClick(c.OpenDeleteDialog)
-				})
+			components.Badge(ctx, formatItemCount(int64(len(snap.Media)))+" · "+format.Bytes(safeBytes(totalBytes)), components.BadgeOptions{
+				Tone: components.BadgeNeutral,
 			})
 		})
 
-		ui.Column(ctx).FillWidth().Gap(2).Padding(0, 0, 0, 4).Children(func() {
-			components.Text(ctx, album.RelativePath).
-				FontSize(12).
-				TextColor(t.TextMuted).
-				SingleLine().
-				Ellipsis("…")
-			if desc := strings.TrimSpace(album.Description); desc != "" {
-				components.Text(ctx, desc).FontSize(12).TextColor(t.TextMuted)
+		ui.Row(ctx).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
+			ctx.Key("albums-detail-rename")
+			renameBtn := components.IconButton(ctx, lucide.Pencil(), "Rename", components.IconButtonPlain).
+				Disabled(snap.ReadOnly)
+			renameBtn.OnClick(c.OpenRenameDialog)
+
+			ctx.Key("albums-detail-merge")
+			mergeBtn := components.IconButton(ctx, lucide.Merge(), "Merge", components.IconButtonPlain).
+				Disabled(snap.ReadOnly || len(snap.Summaries) < 2)
+			mergeBtn.OnClick(c.OpenMergeDialog)
+
+			ctx.Key("albums-detail-delete")
+			deleteBtn := components.IconButton(ctx, lucide.Trash(), "Delete", components.IconButtonPlain).
+				Disabled(snap.ReadOnly)
+			if !snap.ReadOnly {
+				deleteBtn.TextColor(t.Danger)
 			}
+			deleteBtn.OnClick(c.OpenDeleteDialog)
 		})
 	})
 
@@ -116,7 +88,7 @@ func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
 		ui.Row(ctx).
 			FillWidth().
 			AlignItems(ui.Center).
-			Padding(10, 14).
+			Padding(8, 12).
 			Radius(10).
 			Background(t.Surface).
 			Border(1, t.Warning).
@@ -147,38 +119,25 @@ func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
 		return
 	}
 
-	// Search bar (debounced 300ms via scheduleDetailSearchDebounce).
-	ctx.Key("albums-detail-search-row")
-	ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Box(ctx).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			c.mu.Lock()
-			components.TextBox(ctx, &c.detailSearch, components.TextBoxOptions{
-				LeadingIcon: lucide.Search(),
-			}).FillWidth().Label("Search album media").Placeholder("Search name, path, type, or tag…")
-			c.mu.Unlock()
-		})
-		c.mu.RLock()
-		hasDraft := c.detailSearch != "" || c.detailSearchApplied != ""
-		appliedQuery := c.detailSearchApplied
-		c.mu.RUnlock()
-		if hasDraft {
-			components.Button(ctx, "Clear", components.ButtonGhost).
-				Label("Clear search").
-				OnClick(c.ClearDetailSearch)
-		}
-		_ = appliedQuery
-	})
-	c.scheduleDetailSearchDebounce()
-
 	c.mu.RLock()
-	appliedQuery := c.detailSearchApplied
-	c.mu.RUnlock()
-	filtered := filterAlbumMedia(snap.Media, snap.Tags, appliedQuery)
-	if strings.TrimSpace(appliedQuery) != "" {
-		components.Text(ctx, fmt.Sprintf("Showing %d of %d", len(filtered), len(snap.Media))).
-			FontSize(11).
-			TextColor(t.TextMuted)
+	opts := detailFilterOptions{
+		Query:   c.detailSearchApplied,
+		KindTab: c.detailKindTab,
+		Tag:     c.detailTagChoice,
+		Sort:    c.detailSortChoice,
+		Asc:     c.detailAsc,
 	}
+	draftNonEmpty := c.detailSearch != ""
+	c.mu.RUnlock()
+
+	filtered := filterAndSortAlbumMedia(snap.Media, snap.Tags, opts)
+	tagNames := availableTags(snap.Tags)
+	if opts.Tag != "" && opts.Tag != allTagsChoice && !containsFold(tagNames, opts.Tag) {
+		tagNames = append(tagNames, opts.Tag)
+	}
+
+	c.buildDetailFilterBar(ctx, opts, draftNonEmpty, tagNames, len(filtered), len(snap.Media))
+	c.scheduleDetailSearchDebounce()
 
 	presentIDs := make([]int64, len(filtered))
 	for i, member := range filtered {
@@ -190,14 +149,20 @@ func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
 	c.syncGridSelection(&c.detailSelection, &c.detailCursor, presentIDs)
 
 	if len(filtered) == 0 {
+		desc := "No items in this album match the current filters."
+		actionLabel := "Clear Filters"
+		if !hasActiveKindOrTagFilter(opts) && strings.TrimSpace(opts.Query) != "" {
+			desc = fmt.Sprintf("No items in this album match %q.", strings.TrimSpace(opts.Query))
+			actionLabel = "Clear Search"
+		}
 		ctx.Key("albums-detail-no-match")
 		ui.Box(ctx).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 			emptystate.EmptyState(ctx, emptystate.Options{
 				Icon:        lucide.Search,
 				Title:       "No matching media",
-				Description: fmt.Sprintf("No items in this album match %q.", strings.TrimSpace(appliedQuery)),
-				ActionLabel: "Clear Search",
-				OnAction:    c.ClearDetailSearch,
+				Description: desc,
+				ActionLabel: actionLabel,
+				OnAction:    c.ClearDetailFilters,
 			})
 		})
 		return
@@ -210,6 +175,93 @@ func (c *Controller) buildDetailView(ctx *ui.Context, snap Snapshot) {
 		}
 		c.buildMemberCard(ctx, snap, filtered, filtered[i], destinations)
 	}).Fill()
+}
+
+func (c *Controller) buildDetailFilterBar(ctx *ui.Context, opts detailFilterOptions, draftNonEmpty bool, tagNames []string, shown, total int) {
+	t := ctx.Theme()
+	tagLabel := opts.Tag
+	if tagLabel == "" {
+		tagLabel = allTagsChoice
+	}
+	sortLabel := opts.Sort
+	if sortLabel == "" {
+		sortLabel = "Date"
+	}
+	orderLabel := "Descending"
+	if opts.Asc {
+		orderLabel = "Ascending"
+	}
+	filteredActive := hasActiveDetailFilters(opts)
+
+	ctx.Key("albums-detail-filter-bar")
+	ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+		ctx.Key("albums-detail-search")
+		ui.Box(ctx).Grow(1).Shrink(1).MinWidth(120).Children(func() {
+			components.TextBox(ctx, &c.detailSearch, components.TextBoxOptions{
+				LeadingIcon: lucide.Search(),
+			}).FillWidth().Label("Search album media").Placeholder("Search name, path, type, or tag…")
+		})
+
+		ctx.Key("albums-detail-kind")
+		ui.Box(ctx).Shrink(0).Children(func() {
+			components.Tabs(ctx, &c.detailKindTab, components.TabsSegmented, "All", "Images", "Videos", "Favorites")
+		})
+
+		ctx.Key("albums-detail-tag")
+		ui.Box(ctx).Width(116).Shrink(0).Children(func() {
+			sel := components.Select(ctx, &c.detailTagChoice)
+			sel.Trigger.FillWidth().Label("Filter by tag").Disabled(len(tagNames) == 0).Children(func() {
+				components.Text(ctx, tagLabel).SingleLine().Ellipsis("…")
+			})
+			sel.Popup(func(panel ui.Element) {
+				panel.MinWidth(160)
+				sel.Item(allTagsChoice).Children(func() {
+					components.Text(ctx, allTagsChoice).SingleLine()
+				})
+				for _, tag := range tagNames {
+					tag := tag
+					sel.Item(tag).Children(func() {
+						components.Text(ctx, tag).SingleLine()
+					})
+				}
+			})
+		})
+
+		ctx.Key("albums-detail-sort")
+		ui.Box(ctx).Width(88).Shrink(0).Children(func() {
+			sortSel := components.Select(ctx, &c.detailSortChoice)
+			sortSel.Trigger.FillWidth().Label("Sort by").Children(func() {
+				components.Text(ctx, sortLabel).SingleLine()
+			})
+			sortSel.Popup(func(panel ui.Element) {
+				for _, opt := range detailSortChoices {
+					opt := opt
+					sortSel.Item(opt).Children(func() {
+						components.Text(ctx, opt).SingleLine()
+					})
+				}
+			})
+		})
+
+		ctx.Key("albums-detail-order")
+		ui.Box(ctx).Shrink(0).Children(func() {
+			components.ToggleButton(ctx, &c.detailAsc, orderLabel).Label("Sort " + strings.ToLower(orderLabel))
+		})
+
+		if filteredActive {
+			components.Text(ctx, fmt.Sprintf("Showing %d of %d", shown, total)).
+				FontSize(11).
+				TextColor(t.TextMuted).
+				Shrink(0)
+		}
+
+		if filteredActive || draftNonEmpty {
+			ctx.Key("albums-detail-clear-filters")
+			components.Button(ctx, "Clear", components.ButtonGhost).
+				Label("Clear filters").
+				OnClick(c.ClearDetailFilters)
+		}
+	})
 }
 
 // buildMemberCard renders a bare media card (thumbnail + basic details).
@@ -261,31 +313,6 @@ func (c *Controller) buildMemberCard(ctx *ui.Context, snap Snapshot, visible []d
 			c.SubmitRemoveMember(member.ID)
 		}
 	})
-}
-
-func filterAlbumMedia(media []domain.MediaItem, tagsByMedia map[int64][]domain.Tag, query string) []domain.MediaItem {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		return media
-	}
-	out := make([]domain.MediaItem, 0, len(media))
-	for _, m := range media {
-		if strings.Contains(strings.ToLower(m.Name()), q) ||
-			strings.Contains(strings.ToLower(m.CurrentRelativePath), q) ||
-			strings.Contains(strings.ToLower(m.MIMEType), q) ||
-			strings.Contains(strings.ToLower(string(m.Kind())), q) ||
-			strings.Contains(strings.ToLower(m.MetadataJSON), q) {
-			out = append(out, m)
-			continue
-		}
-		for _, tg := range tagsByMedia[m.ID] {
-			if strings.Contains(strings.ToLower(tg.Name), q) {
-				out = append(out, m)
-				break
-			}
-		}
-	}
-	return out
 }
 
 func otherAlbums(summaries []Summary, excludeID int64) []Summary {

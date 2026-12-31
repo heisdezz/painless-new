@@ -25,15 +25,17 @@ func (c *Controller) View(ctx *ui.Context, topInset float32) {
 		return
 	}
 
-	topPad := max(float32(24), topInset+16)
-
-	ui.Column(ctx).Fill().Padding(topPad, 28, 16, 28).Gap(12).Children(func() {
-		if snap.SelectedAlbum != nil {
+	if snap.SelectedAlbum != nil {
+		topPad := max(float32(10), topInset)
+		ui.Column(ctx).Fill().Padding(topPad, 20, 10, 20).Gap(8).Children(func() {
 			c.buildDetailView(ctx, snap)
-		} else {
+		})
+	} else {
+		topPad := max(float32(24), topInset+16)
+		ui.Column(ctx).Fill().Padding(topPad, 28, 16, 28).Gap(12).Children(func() {
 			c.buildGalleryView(ctx, snap)
-		}
-	})
+		})
+	}
 
 	// Always build dialog roots outside gallery/detail branches so Onevra
 	// preserves overlay enter/exit transitions and focus restoration.

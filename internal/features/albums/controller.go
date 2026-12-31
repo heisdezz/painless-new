@@ -69,6 +69,10 @@ type Controller struct {
 	detailSearchSeen    string // last draft the debounce was scheduled for
 	detailSearchApplied string // debounced filter actually applied to the detail grid
 	detailSearchGen     uint64
+	detailKindTab       int
+	detailTagChoice     string
+	detailSortChoice    string
+	detailAsc           bool
 	memberTags          map[int64][]string
 	moveTargets         map[int64]int64
 	createOpen          bool
@@ -79,6 +83,10 @@ type Controller struct {
 	renameDesc          string
 	mergeOpen           bool
 	mergeTargetID       int64
+	mergeSearch         string // bound TextBox value (UI thread)
+	mergeSearchSeen     string // last value the debounce was scheduled for
+	mergeSearchApplied  string // debounced filter actually applied to the list
+	mergeSearchGen      uint64
 	moveOpen            bool
 	moveMediaIDs        []int64
 	moveTargetID        int64
@@ -91,6 +99,8 @@ type Controller struct {
 	tagsDraft           []string
 	deleteOpen          bool
 	deleteConfirmed     bool
+	dialogGen           uint64
+	closeDialogsPending bool
 
 	// Callbacks wired by internal/app.
 	OnNotify       func(text, toastType string)
@@ -115,12 +125,14 @@ type Snapshot struct {
 // NewController constructs an idle album controller with default configuration.
 func NewController() *Controller {
 	c := &Controller{
-		cfg:           driveconfig.Defaults(),
-		tags:          make(map[int64][]domain.Tag),
-		memberTags:    make(map[int64][]string),
-		moveTargets:   make(map[int64]int64),
-		galleryCursor: -1,
-		detailCursor:  -1,
+		cfg:              driveconfig.Defaults(),
+		tags:             make(map[int64][]domain.Tag),
+		memberTags:       make(map[int64][]string),
+		moveTargets:      make(map[int64]int64),
+		galleryCursor:    -1,
+		detailCursor:     -1,
+		detailTagChoice:  allTagsChoice,
+		detailSortChoice: "Date",
 	}
 	c.galleryGrid.Selected = &c.galleryCursor
 	c.galleryGrid.Selection = &c.gallerySelection
@@ -302,7 +314,9 @@ func (c *Controller) Attach(drive *domain.DriveInfo, albumStore AlbumStore, medi
 	c.loadErr = ""
 
 	c.search = ""
-	c.resetDetailSearchLocked()
+	c.resetDetailFiltersLocked()
+	c.detailSortChoice = detailSortChoiceFromConfig(cfg.DefaultSort)
+	c.detailAsc = strings.EqualFold(cfg.DefaultSortOrder, "asc")
 	c.memberTags = make(map[int64][]string)
 	c.moveTargets = make(map[int64]int64)
 	c.galleryIDs = nil
@@ -331,6 +345,7 @@ func (c *Controller) CancelAndWait() {
 	c.mu.Lock()
 	c.gen++
 	c.detailSearchGen++
+	c.mergeSearchGen++
 	c.moveSearchGen++
 	cancel := c.cancel
 	c.ctx = nil
@@ -562,7 +577,7 @@ func (c *Controller) OpenAlbum(id int64) {
 	c.memberTags = make(map[int64][]string)
 	c.moveTargets = make(map[int64]int64)
 	c.detailIDs = nil
-	c.resetDetailSearchLocked()
+	c.resetDetailFiltersLocked()
 	c.detailSelection.Clear()
 	c.detailCursor = -1
 	c.closeDialogsLocked()
@@ -589,7 +604,7 @@ func (c *Controller) BackToGallery() {
 	c.memberTags = make(map[int64][]string)
 	c.moveTargets = make(map[int64]int64)
 	c.detailIDs = nil
-	c.resetDetailSearchLocked()
+	c.resetDetailFiltersLocked()
 	c.closeDialogsLocked()
 	c.mu.Unlock()
 
@@ -603,10 +618,24 @@ func (c *Controller) resetDetailSearchLocked() {
 	c.detailSearchGen++
 }
 
+func (c *Controller) resetDetailFiltersLocked() {
+	c.resetDetailSearchLocked()
+	c.detailKindTab = detailKindAll
+	c.detailTagChoice = allTagsChoice
+}
+
 // ClearDetailSearch clears the album detail search immediately and cancels any pending debounce.
 func (c *Controller) ClearDetailSearch() {
 	c.mu.Lock()
 	c.resetDetailSearchLocked()
+	c.mu.Unlock()
+	c.emitChange()
+}
+
+// ClearDetailFilters resets album detail search, kind tab, and tag filter while keeping sort order.
+func (c *Controller) ClearDetailFilters() {
+	c.mu.Lock()
+	c.resetDetailFiltersLocked()
 	c.mu.Unlock()
 	c.emitChange()
 }
@@ -619,7 +648,8 @@ func (c *Controller) scheduleDetailSearchDebounce() {
 		c.mu.Unlock()
 		return
 	}
-	c.detailSearchSeen = c.detailSearch
+	draft := c.detailSearch
+	c.detailSearchSeen = draft
 	c.detailSearchGen++
 	gen := c.detailSearchGen
 	c.wg.Add(1)
@@ -631,7 +661,7 @@ func (c *Controller) scheduleDetailSearchDebounce() {
 		c.mu.Lock()
 		current := c.detailSearchGen == gen
 		if current {
-			c.detailSearchApplied = c.detailSearch
+			c.detailSearchApplied = draft
 		}
 		c.mu.Unlock()
 		if current {
@@ -692,6 +722,10 @@ func (c *Controller) OpenMergeDialog() {
 	c.closeDialogsLocked()
 	c.mergeOpen = true
 	c.mergeTargetID = 0
+	c.mergeSearch = ""
+	c.mergeSearchSeen = ""
+	c.mergeSearchApplied = ""
+	c.mergeSearchGen++
 	for _, summary := range c.summaries {
 		if summary.Album.ID != c.selectedAlbum.ID {
 			c.mergeTargetID = summary.Album.ID
@@ -789,13 +823,42 @@ const moveSearchDebounceDelay = 300 * time.Millisecond
 // move dialog build, UI thread) and, after a short pause with no further
 // edits, applies it as the list filter and requests a redraw. Superseded
 // timers are generation-guarded so only the latest text applies.
+func (c *Controller) scheduleMergeSearchDebounce() {
+	c.mu.Lock()
+	if c.mergeSearch == c.mergeSearchSeen {
+		c.mu.Unlock()
+		return
+	}
+	draft := c.mergeSearch
+	c.mergeSearchSeen = draft
+	c.mergeSearchGen++
+	gen := c.mergeSearchGen
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		time.Sleep(moveSearchDebounceDelay)
+		c.mu.Lock()
+		current := c.mergeSearchGen == gen
+		if current {
+			c.mergeSearchApplied = draft
+		}
+		c.mu.Unlock()
+		if current {
+			c.emitChange()
+		}
+	}()
+}
+
 func (c *Controller) scheduleMoveSearchDebounce() {
 	c.mu.Lock()
 	if c.moveSearch == c.moveSearchSeen {
 		c.mu.Unlock()
 		return
 	}
-	c.moveSearchSeen = c.moveSearch
+	draft := c.moveSearch
+	c.moveSearchSeen = draft
 	c.moveSearchGen++
 	gen := c.moveSearchGen
 	c.wg.Add(1)
@@ -807,7 +870,7 @@ func (c *Controller) scheduleMoveSearchDebounce() {
 		c.mu.Lock()
 		current := c.moveSearchGen == gen
 		if current {
-			c.moveSearchApplied = c.moveSearch
+			c.moveSearchApplied = draft
 		}
 		c.mu.Unlock()
 		if current {
@@ -1207,11 +1270,12 @@ func (c *Controller) SubmitCreate() {
 	c.mu.RLock()
 	name := c.createName
 	desc := c.createDesc
+	dgen := c.dialogGen
 	c.mu.RUnlock()
 
 	c.runAsync(func(ctx context.Context) {
 		if err := c.CreateAlbum(ctx, name, desc); err == nil {
-			c.CloseDialogs()
+			c.requestCloseDialogs(dgen)
 		}
 	})
 }
@@ -1225,6 +1289,7 @@ func (c *Controller) SubmitRename() {
 	}
 	name := c.renameName
 	desc := c.renameDesc
+	dgen := c.dialogGen
 	c.mu.RUnlock()
 	if id <= 0 {
 		return
@@ -1232,7 +1297,7 @@ func (c *Controller) SubmitRename() {
 
 	c.runAsync(func(ctx context.Context) {
 		if err := c.UpdateAlbum(ctx, id, name, desc); err == nil {
-			c.CloseDialogs()
+			c.requestCloseDialogs(dgen)
 		}
 	})
 }
@@ -1245,6 +1310,7 @@ func (c *Controller) SubmitMerge() {
 		sourceID = c.selectedAlbum.ID
 	}
 	targetID := c.mergeTargetID
+	dgen := c.dialogGen
 	c.mu.RUnlock()
 	if sourceID <= 0 {
 		return
@@ -1252,7 +1318,7 @@ func (c *Controller) SubmitMerge() {
 
 	c.runAsync(func(ctx context.Context) {
 		if err := c.MergeAlbums(ctx, sourceID, targetID); err == nil {
-			c.CloseDialogs()
+			c.requestCloseDialogs(dgen)
 		}
 	})
 }
@@ -1270,6 +1336,7 @@ func (c *Controller) SubmitDelete() {
 		id = c.selectedAlbum.ID
 	}
 	confirmed := c.deleteConfirmed
+	dgen := c.dialogGen
 	c.mu.RUnlock()
 	if id <= 0 || !confirmed {
 		return
@@ -1277,7 +1344,7 @@ func (c *Controller) SubmitDelete() {
 
 	c.runAsync(func(ctx context.Context) {
 		if err := c.DeleteAlbum(ctx, id); err == nil {
-			c.CloseDialogs()
+			c.requestCloseDialogs(dgen)
 		}
 	})
 }
@@ -1357,10 +1424,40 @@ func (c *Controller) albumLocationLocked() string {
 	return loc
 }
 
+// requestCloseDialogs schedules dialog closure on the UI thread so background
+// submit goroutines never mutate booleans bound to components.Dialog during View.
+func (c *Controller) requestCloseDialogs(dgen uint64) {
+	c.mu.Lock()
+	current := c.dialogGen == dgen
+	if current {
+		c.closeDialogsPending = true
+	}
+	c.mu.Unlock()
+	if current {
+		c.emitChange()
+	}
+}
+
+// applyPendingDialogClose applies any deferred async dialog close on the UI thread
+// before buildDialogs reads the dialog open pointers.
+func (c *Controller) applyPendingDialogClose() {
+	c.mu.Lock()
+	if c.closeDialogsPending {
+		c.closeDialogsLocked()
+	}
+	c.mu.Unlock()
+}
+
 func (c *Controller) closeDialogsLocked() {
+	c.dialogGen++
+	c.closeDialogsPending = false
 	c.createOpen = false
 	c.renameOpen = false
 	c.mergeOpen = false
+	c.mergeSearch = ""
+	c.mergeSearchSeen = ""
+	c.mergeSearchApplied = ""
+	c.mergeSearchGen++
 	c.tagsOpen = false
 	c.moveOpen = false
 	c.deleteOpen = false

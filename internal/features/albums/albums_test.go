@@ -873,12 +873,12 @@ func TestUIDialogsCreateMergeAndDelete(t *testing.T) {
 	if len(destinations) != 1 || destinations[0].Album.ID != beta.ID {
 		t.Fatalf("expected only Beta (%d) in merge destinations, got %+v", beta.ID, destinations)
 	}
-	if err := tt.Click("Beta"); err != nil {
-		t.Fatalf("open merge destination select: %v", err)
+	if err := tt.Click("Beta (0 items)"); err != nil {
+		t.Fatalf("select merge destination Beta: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Beta (0 items)") {
-		t.Fatalf("expected Beta option in merge select popup, texts: %q", tt.Texts())
+		t.Fatalf("expected Beta option in merge list, texts: %q", tt.Texts())
 	}
 	if tt.HasText("Alpha (1 item)") {
 		t.Fatalf("source album Alpha must be excluded from merge target options, texts: %q", tt.Texts())
@@ -1339,5 +1339,64 @@ func TestUIDetailSearchDebounceAndReset(t *testing.T) {
 	env.ctrl.mu.RUnlock()
 	if gotDraft != "" || gotApplied != "" {
 		t.Fatalf("expected detail search cleared on BackToGallery, got draft=%q applied=%q", gotDraft, gotApplied)
+	}
+}
+
+func TestUIMergeDialogSearchDebounceAndScroll(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	alpha := env.seedAlbumAndFile(t, "Alpha", "albums/Alpha", "alpha")
+	_ = env.seedAlbumAndFile(t, "Beta", "albums/Beta", "beta")
+	gamma := env.seedAlbumAndFile(t, "Gamma", "albums/Gamma", "gamma")
+	env.attach(t)
+	env.ctrl.OpenAlbum(alpha.ID)
+	waitFor(t, "detail loaded", func() bool {
+		return env.ctrl.Snapshot().SelectedAlbum != nil
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		env.ctrl.View(c, 0)
+	}, 1024, 760)
+	tt.Frame()
+
+	env.ctrl.OpenMergeDialog()
+	tt.Frame()
+	if !tt.HasText("Merge Album") || !tt.HasText("Beta (0 items)") || !tt.HasText("Gamma (0 items)") {
+		t.Fatalf("expected searchable merge list with Beta and Gamma, texts: %q", tt.Texts())
+	}
+
+	// Filter to Gamma with debounce.
+	env.ctrl.mu.Lock()
+	env.ctrl.mergeSearch = "gamma"
+	env.ctrl.mu.Unlock()
+	tt.Frame()
+	if !tt.HasText("Beta (0 items)") {
+		t.Fatalf("expected Beta visible before debounce completes, texts: %q", tt.Texts())
+	}
+	waitFor(t, "merge search applied", func() bool {
+		env.ctrl.mu.RLock()
+		defer env.ctrl.mu.RUnlock()
+		return env.ctrl.mergeSearchApplied == "gamma"
+	})
+	tt.Frame()
+	if tt.HasText("Beta (0 items)") || !tt.HasText("Gamma (0 items)") {
+		t.Fatalf("expected only Gamma after merge search debounce, texts: %q", tt.Texts())
+	}
+
+	// Select Gamma and confirm merge.
+	if err := tt.Click("Gamma (0 items)"); err != nil {
+		t.Fatalf("select Gamma: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Merge"); err != nil {
+		t.Fatalf("click Merge: %v", err)
+	}
+	waitFor(t, "merged into Gamma", func() bool {
+		sel := env.ctrl.Snapshot().SelectedAlbum
+		return sel != nil && sel.ID == gamma.ID
+	})
+	if _, err := env.albumRepo.GetByID(ctx, alpha.ID); err == nil {
+		t.Fatal("expected Alpha deleted after merge")
 	}
 }

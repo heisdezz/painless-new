@@ -14,6 +14,7 @@ import (
 // buildDialogs keeps all six Onevra dialog overlay roots built every frame,
 // regardless of whether they are open or which subview is active.
 func (c *Controller) buildDialogs(ctx *ui.Context, snap Snapshot) {
+	c.applyPendingDialogClose()
 	c.buildCreateDialog(ctx, snap)
 	c.buildRenameDialog(ctx, snap)
 	c.buildMergeDialog(ctx, snap)
@@ -155,50 +156,40 @@ func (c *Controller) buildMergeDialog(ctx *ui.Context, snap Snapshot) {
 
 			c.mu.RLock()
 			targetID := c.mergeTargetID
+			applied := c.mergeSearchApplied
 			c.mu.RUnlock()
 
-			targetLabel := "Select destination album…"
+			hasValidTarget := false
 			for _, dest := range destinations {
 				if dest.Album.ID == targetID {
-					targetLabel = dest.Album.Name
+					hasValidTarget = true
 					break
 				}
 			}
-			if targetLabel == "Select destination album…" {
+			if !hasValidTarget {
 				targetID = 0
 			}
 
-			ui.Column(ctx).FillWidth().Gap(6).Children(func() {
-				components.Text(ctx, "Destination album").FontSize(12).FontWeight(600).TextColor(t.Text)
-				if len(destinations) == 0 {
-					components.Text(ctx, "No other albums are available to merge into.").
-						FontSize(12).
-						TextColor(t.TextMuted)
-				} else {
-					ctx.Key("merge-target-select")
-					ui.Box(ctx).FillWidth().Children(func() {
-						sel := components.Select(ctx, &targetID)
-						sel.Trigger.FillWidth().Label("Destination album").Disabled(snap.ReadOnly).Children(func() {
-							components.Text(ctx, targetLabel).SingleLine().Ellipsis("…")
-						})
-						sel.Popup(func(panel ui.Element) {
-							panel.MinWidth(240)
-							for _, dest := range destinations {
-								dest := dest
-								item := sel.Item(dest.Album.ID)
-								item.Children(func() {
-									components.Text(ctx, fmt.Sprintf("%s (%s)", dest.Album.Name, formatItemCount(dest.ItemCount))).SingleLine()
-								})
-							}
-						})
-						if sel.Trigger.Changed() {
-							c.mu.Lock()
-							c.mergeTargetID = targetID
-							c.mu.Unlock()
-						}
-					})
-				}
-			})
+			c.mu.Lock()
+			searchPtr := &c.mergeSearch
+			c.mu.Unlock()
+
+			c.buildDestinationAlbumPicker(
+				ctx,
+				"merge",
+				destinations,
+				searchPtr,
+				applied,
+				targetID,
+				"No other albums are available to merge into.",
+				func(id int64) {
+					c.mu.Lock()
+					c.mergeTargetID = id
+					c.mu.Unlock()
+					c.emitChange()
+				},
+				c.scheduleMergeSearchDebounce,
+			)
 
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Spacer(ctx)
@@ -371,66 +362,26 @@ func (c *Controller) buildMoveDialog(ctx *ui.Context, snap Snapshot) {
 			applied := c.moveSearchApplied
 			c.mu.RUnlock()
 
-			// Debounced search + bounded scrollable list: the previous
-			// Select popup could not scroll through hundreds of albums.
-			// Typing schedules an apply after a pause (see
-			// scheduleMoveSearchDebounce); the list filters on the
-			// applied term only.
 			c.mu.Lock()
 			searchPtr := &c.moveSearch
 			c.mu.Unlock()
 
-			ui.Column(ctx).FillWidth().Gap(6).Children(func() {
-				components.Text(ctx, "Destination album").FontSize(12).FontWeight(600).TextColor(t.Text)
-
-				ctx.Key("move-search")
-				ui.Box(ctx).FillWidth().Children(func() {
-					components.TextBox(ctx, searchPtr, components.TextBoxOptions{
-						LeadingIcon: lucide.Search(),
-					}).FillWidth().Placeholder("Search albums…").Label("Search albums")
-				})
-				c.scheduleMoveSearchDebounce()
-
-				if len(destinations) == 0 {
-					components.Text(ctx, "No other albums are available.").
-						FontSize(12).
-						TextColor(t.TextMuted)
-				} else {
-					matches := filterSummaries(destinations, applied)
-					ctx.Key("move-album-list")
-					ui.Box(ctx).FillWidth().Height(280).Radius(8).Background(t.Background).Border(1, t.Border).Clip().Children(func() {
-						components.ScrollView(ctx, components.ScrollViewOptions{}).Fill().Children(func() {
-							ui.Column(ctx).FillWidth().Gap(2).Padding(6).Children(func() {
-								if len(matches) == 0 {
-									components.Text(ctx, "No matching albums").FontSize(12).TextColor(t.TextMuted).Padding(8)
-								}
-								shown := min(len(matches), moveListMaxRows)
-								for _, dest := range matches[:shown] {
-									dest := dest
-									label := fmt.Sprintf("%s (%s)", dest.Album.Name, formatItemCount(dest.ItemCount))
-									variant := components.ButtonGhost
-									if dest.Album.ID == targetID {
-										variant = components.ButtonPrimary
-									}
-									btn := components.Button(ctx, label, variant).FillWidth().SingleLine()
-									btn.OnClick(func() {
-										c.mu.Lock()
-										c.moveTargetID = dest.Album.ID
-										c.mu.Unlock()
-										c.emitChange()
-									})
-								}
-								if len(matches) > shown {
-									components.Text(ctx, fmt.Sprintf("… and %d more — refine your search", len(matches)-shown)).
-										FontSize(11).
-										TextColor(t.TextMuted).
-										Padding(8, 8, 2, 8)
-								}
-							})
-						})
-					})
-				}
-			})
+			c.buildDestinationAlbumPicker(
+				ctx,
+				"move",
+				destinations,
+				searchPtr,
+				applied,
+				targetID,
+				"No other albums are available.",
+				func(id int64) {
+					c.mu.Lock()
+					c.moveTargetID = id
+					c.mu.Unlock()
+					c.emitChange()
+				},
+				c.scheduleMoveSearchDebounce,
+			)
 
 			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Spacer(ctx)
@@ -438,6 +389,66 @@ func (c *Controller) buildMoveDialog(ctx *ui.Context, snap Snapshot) {
 				components.Button(ctx, "Move", components.ButtonPrimary).
 					Disabled(snap.ReadOnly || targetID <= 0 || len(destinations) == 0).
 					OnClick(c.SubmitMoveDialog)
+			})
+		})
+	})
+}
+
+// buildDestinationAlbumPicker renders a debounced search input and a bounded
+// scrollable destination-album list shared by Merge Album and Move to Album.
+func (c *Controller) buildDestinationAlbumPicker(
+	ctx *ui.Context,
+	keyPrefix string,
+	destinations []Summary,
+	searchPtr *string,
+	applied string,
+	targetID int64,
+	emptyMsg string,
+	onSelect func(id int64),
+	scheduleDebounce func(),
+) {
+	t := ctx.Theme()
+	ui.Column(ctx).FillWidth().Gap(6).Children(func() {
+		components.Text(ctx, "Destination album").FontSize(12).FontWeight(600).TextColor(t.Text)
+
+		ctx.Key(keyPrefix + "-search")
+		ui.Box(ctx).FillWidth().Children(func() {
+			components.TextBox(ctx, searchPtr, components.TextBoxOptions{
+				LeadingIcon: lucide.Search(),
+			}).FillWidth().Placeholder("Search albums…").Label("Search albums")
+		})
+		scheduleDebounce()
+
+		if len(destinations) == 0 {
+			components.Text(ctx, emptyMsg).FontSize(12).TextColor(t.TextMuted)
+			return
+		}
+		matches := filterSummaries(destinations, applied)
+		ctx.Key(keyPrefix + "-album-list")
+		ui.Box(ctx).FillWidth().Height(280).Radius(8).Background(t.Background).Border(1, t.Border).Clip().Children(func() {
+			components.ScrollView(ctx, components.ScrollViewOptions{}).Fill().Children(func() {
+				ui.Column(ctx).FillWidth().Gap(2).Padding(6).Children(func() {
+					if len(matches) == 0 {
+						components.Text(ctx, "No matching albums").FontSize(12).TextColor(t.TextMuted).Padding(8)
+					}
+					shown := min(len(matches), moveListMaxRows)
+					for _, dest := range matches[:shown] {
+						dest := dest
+						label := fmt.Sprintf("%s (%s)", dest.Album.Name, formatItemCount(dest.ItemCount))
+						variant := components.ButtonGhost
+						if dest.Album.ID == targetID {
+							variant = components.ButtonPrimary
+						}
+						btn := components.Button(ctx, label, variant).FillWidth().SingleLine()
+						btn.OnClick(func() { onSelect(dest.Album.ID) })
+					}
+					if len(matches) > shown {
+						components.Text(ctx, fmt.Sprintf("… and %d more — refine your search", len(matches)-shown)).
+							FontSize(11).
+							TextColor(t.TextMuted).
+							Padding(8, 8, 2, 8)
+					}
+				})
 			})
 		})
 	})
